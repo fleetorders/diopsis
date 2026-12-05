@@ -62,6 +62,13 @@ export interface MeasuredElement extends LayoutElementRef {
    * cuts something off; an axis on which `clip` records hidden content is cut either way.
    */
   crop?: { x: boolean; y: boolean };
+  /**
+   * The element is placed by the viewport (`position: fixed`) with no ancestor between it
+   * and the viewport taking that placement over: such an ancestor — a transform, a filter,
+   * a containing `contain` — makes the element ordinary, which is the absence of this mark.
+   * A fixed element paints where the viewport puts it, outside every ancestor's overflow.
+   */
+  fixed?: true;
   /** The element, or an ancestor of it, carries `data-diopsis-overlap`. */
   intended?: true;
 }
@@ -243,8 +250,15 @@ function inView(boxes: Box[], croppers: number[], elements: MeasuredElement[]): 
   return kept;
 }
 
-/** The elements whose boxes can cut this one off: its collected ancestors, and itself. */
+/**
+ * The elements whose boxes can cut this one off: its collected ancestors, and itself. A
+ * viewport-placed element is the exception — it paints where the viewport puts it, and an
+ * ancestor's overflow does not reach it, so only its own box can cut it off. (An ancestor
+ * that does clip a fixed descendant — a transformed wrapper — is recorded by the walk as an
+ * ordinary element, with no `fixed` mark, and clips like any other.)
+ */
 function croppersOf(element: MeasuredElement, index: number): number[] {
+  if (element.fixed) return [index];
   return [...element.ancestors, index];
 }
 

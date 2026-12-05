@@ -217,9 +217,10 @@ await writeFile(path.join(work, 'nested-roots.html'), `<!doctype html><meta char
     src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==">
 </div></div>`);
 
-// A button entirely past the LEFT edge of an overflow-hidden container: invisible, and
-// scrollWidth cannot see it (it only grows rightward and downward), so the walk must read
-// the clipping from the style or report the hidden button as overlapping the visible one.
+// A button entirely past the LEFT edge of an overflow-hidden container: cut off — and
+// scrollWidth cannot see it (it only grows rightward and downward), so the hidden amount
+// is measured from the boxes themselves. The cut-off is the finding; the hidden button
+// must still not overlap the visible one beside it.
 await writeFile(path.join(work, 'clipped-left.html'), `<!doctype html><meta charset=utf-8>
 <style>body{margin:0;position:relative}</style>
 <div id="storybook-root">
@@ -227,6 +228,46 @@ await writeFile(path.join(work, 'clipped-left.html'), `<!doctype html><meta char
     <button id="hidden" style="position:absolute;left:-100px;top:0;width:40px;height:20px">✕</button>
   </div>
   <button id="visible" style="position:absolute;left:-100px;top:80px;width:40px;height:20px">✕</button>
+</div>`);
+
+// A plain flex row wider than the viewport, holding content that is not: the page scrolls
+// sideways because of the ROW, and the audit must name it — a walk that collects only
+// content and cropping containers sees nothing past the edge at all.
+await writeFile(path.join(work, 'wide-flex.html'), `<!doctype html><meta charset=utf-8>
+<style>body{margin:0}</style>
+<div id="storybook-root">
+  <div id="row" style="display:flex;width:640px;height:40px"><button id="short">✕</button></div>
+</div>`);
+
+// Slotted content, assigned to a slot inside a transparent wrapper in an open shadow root:
+// where the element renders is inside the wrapper, so the wrapper's transparency hides it —
+// a walk that measures slotted elements from the host misses that and reports an overlap.
+const slotPage = (wrapStyle, wrapExtra = '') => `<!doctype html><meta charset=utf-8>
+<style>body{margin:0}</style>
+<div id="storybook-root">
+  <div id="card"><button id="slotted" slot="actions" style="width:40px;height:20px">✕</button></div>
+  <button id="plain" style="position:absolute;left:0;top:0;width:40px;height:20px">✕</button>
+</div>
+<script>
+  const root = document.getElementById('card').attachShadow({ mode: 'open' });
+  root.innerHTML = '<div id="wrap" style="width:40px;height:20px;${wrapStyle}"${wrapExtra}><slot name="actions"></slot></div>';
+</script>`;
+await writeFile(path.join(work, 'slot-transparent.html'), slotPage('opacity:0'));
+await writeFile(path.join(work, 'slot-visible.html'), slotPage(''));
+// The same slotted overlap, marked as intended on the wrapper the slot renders in: the
+// marking governs the slotted element, not only the shadow tree's own content.
+await writeFile(path.join(work, 'slot-marked.html'), slotPage('', ' data-diopsis-overlap'));
+
+// A viewport-fixed button inside an overflow-hidden frame: the frame's overflow does not
+// reach it (the viewport places it), so it paints in full over whatever sits at its point —
+// an audit that crops fixed content to every overflow ancestor would hide the overlap.
+await writeFile(path.join(work, 'fixed-escape.html'), `<!doctype html><meta charset=utf-8>
+<style>body{margin:0}</style>
+<div id="storybook-root">
+  <div id="frame" style="width:200px;height:60px;overflow:hidden">
+    <button id="fixed" style="position:fixed;left:240px;top:0;width:40px;height:20px">✕</button>
+  </div>
+  <button id="under" style="position:absolute;left:240px;top:0;width:40px;height:20px">✕</button>
 </div>`);
 
 const results = [];
@@ -405,10 +446,60 @@ try {
   );
 
   const clipped = await audit('clipped-left.html', 'clipped-left', 600);
+  const [leftClip] = clipped.findings;
   check(
-    'a button past the left edge of an overflow-hidden box is invisible, not overlapping',
-    clipped.findings.length === 0,
+    'a button past the left edge of an overflow-hidden box is a cut-off, never an overlap',
+    clipped.findings.length === 1 &&
+      leftClip?.kind === 'text-clip' &&
+      leftClip.element.selector === 'div#frame' &&
+      leftClip.axis === 'x' &&
+      leftClip.hidden === 100,
     JSON.stringify(clipped.findings),
+  );
+
+  const wideRow = await audit('wide-flex.html', 'wide-flex', 320);
+  const [wide] = wideRow.findings;
+  check(
+    'a plain container wider than the viewport is named as the sideways scroll itself',
+    wideRow.findings.length === 1 &&
+      wide?.kind === 'horizontal-overflow' &&
+      wide.element.selector === 'div#row' &&
+      wide.beyond === 320,
+    JSON.stringify(wideRow.findings),
+  );
+
+  const slottedHidden = await audit('slot-transparent.html', 'slot-transparent', 600);
+  check(
+    'slotted content inside a transparent wrapper in a shadow root is hidden, not overlapping',
+    slottedHidden.findings.length === 0,
+    JSON.stringify(slottedHidden.findings),
+  );
+
+  const slottedShown = await audit('slot-visible.html', 'slot-visible', 600);
+  const [slotted] = slottedShown.findings;
+  check(
+    'slotted content inside a visible wrapper is measured like any other',
+    slottedShown.findings.length === 1 &&
+      slotted?.kind === 'overlap' &&
+      (slotted.covered.selector === 'button#slotted' || slotted.covering.selector === 'button#slotted'),
+    JSON.stringify(slottedShown.findings),
+  );
+
+  const slottedMarked = await audit('slot-marked.html', 'slot-marked', 600);
+  check(
+    'a marking on the wrapper a slot renders in governs the slotted element too',
+    slottedMarked.findings.length === 0,
+    JSON.stringify(slottedMarked.findings),
+  );
+
+  const escaped = await audit('fixed-escape.html', 'fixed-escape', 600);
+  const [escapedFinding] = escaped.findings;
+  check(
+    'a viewport-fixed button paints outside its overflow-hidden ancestor, overlap and all',
+    escaped.findings.length === 1 &&
+      escapedFinding?.kind === 'overlap' &&
+      (escapedFinding.covered.selector === 'button#fixed' || escapedFinding.covering.selector === 'button#fixed'),
+    JSON.stringify(escaped.findings),
   );
 
   const again = await audit('car-over-title.html', 'car--over-title', 600);

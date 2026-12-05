@@ -386,7 +386,12 @@ fi
 # working-tree conversion — a required filter kills it mid-stream, a non-required one hands
 # the audit CONVERTED bytes — while its death inside a pipeline read as tar's status and the
 # audit ran over an empty tree. Symlinks are re-linked, the exec bit is kept, submodule
-# entries have no bytes of their own. --no-checkout leaves the worktree's index EMPTY, so the
+# entries have no bytes of their own. A case-insensitive filesystem makes two distinct
+# tracked names the one path, so the writes run under noclobber (a redirection onto an
+# existing path fails rather than following a symlink at it) and every materialised path is
+# recorded lowercased, a collision — a name, or an ancestor directory, already written —
+# refusing the materialisation before anything can be written through it.
+# --no-checkout leaves the worktree's index EMPTY, so the
 # audit's git-scoped enumeration (ls-files) would list nothing while every file sits on disk —
 # read-tree fills the index from the same commit directly: no checkout runs, no filter, the
 # raw-blob rule holds. Installed binaries belong to the checkout, not the commit: the checkout's
@@ -427,10 +432,38 @@ if command -v etymd >/dev/null 2>&1; then
         exit 1
       fi
       st=0
-      xargs -0 sh -c 'wt=$1; tab=$2; shift 2; for record do
+      : > "$audit_tmp/seen" || exit 1
+      xargs -0 sh -c '
+          # noclobber: creating a file at an existing path fails instead of following a
+          # symlink placed there, so no write can land outside the tree through one.
+          set -C
+          wt=$1; tab=$2; seen=$3; shift 3
+          for record do
           meta=${record%%"$tab"*}
           file=${record#*"$tab"}
           case ${meta%% *} in (160000) continue ;; esac
+          # On a case-insensitive filesystem two distinct tracked names can be the one
+          # path: a symlink written first and a case variant of its name written after it
+          # would have the second write go THROUGH the first — out of the tree. Every
+          # materialised path is recorded lowercased, and a path that is already written,
+          # or whose ancestor directory is already a written file, refuses the whole
+          # materialisation before anything is created through it.
+          low=$(printf "%s\n" "$file" | tr "A-Z" "a-z")
+          if grep -qxF -- "$low" "$seen"; then
+            echo "✗ etymd audit: tracked names collide case-insensitively at $file — refusing the push rather than writing through the collision" >&2
+            exit 1
+          fi
+          ancestor=$low
+          while :; do
+            case $ancestor in
+              (*/*) ancestor=${ancestor%/*} ;;
+              (*) break ;;
+            esac
+            if grep -qxF -- "$ancestor" "$seen"; then
+              echo "✗ etymd audit: tracked names collide case-insensitively at $file over $ancestor — refusing the push rather than writing through the collision" >&2
+              exit 1
+            fi
+          done
           case $file in (*/*) dir=${file%/*} ;; (*) dir=. ;; esac
           mkdir -p -- "$wt/$dir" || exit 1
           case ${meta%% *} in
@@ -439,7 +472,8 @@ if command -v etymd >/dev/null 2>&1; then
               git cat-file blob "${meta##* }" > "$wt/$file" || exit 1
               case ${meta%% *} in (100755) chmod +x "$wt/$file" || exit 1 ;; esac ;;
           esac
-        done' sh "$wt" "$tab" < "$audit_tmp/audit-entries" || st=$?
+          printf "%s\n" "$low" >> "$seen"
+        done' sh "$wt" "$tab" "$audit_tmp/seen" < "$audit_tmp/audit-entries" || st=$?
       if [ "$st" -ne 0 ]; then
         echo "✗ etymd audit: could not materialise $(git rev-parse --short "$tip" 2>/dev/null || echo "$tip") for the audit — a tracked entry could not be written as its raw blob — refusing the push rather than certifying bytes this gate did not read" >&2
         exit 1

@@ -18,6 +18,17 @@
   from `viewports` to `layout.widths` lets `prune` clean up its now-obsolete baseline. The
   pushed-commit audit no longer clobbers the caller's Git index when a push runs from a
   linked worktree with Git environment names exported.
+- The layout audit keeps improving at the edges it was added for: an audit whose coverage was
+  capped or truncated says so in the terminal and the report even when it found nothing, a
+  plain container wider than the viewport is named as the sideways scroll itself, content
+  clipped at a container's left or top edge is a cut-off finding, slotted content is judged
+  where its slot renders it (hidden by a transparent wrapper, marked intended by one), a
+  viewport-fixed element paints outside its ancestors' overflow, and the evidence screenshot
+  follows the capture's framing — a component capture is evidenced by the component.
+- Sharded runs carry their before-images inside their own directories, so shards merge
+  wherever they were downloaded; `merge` also refuses an artifact reached through a symlink
+  leading outside its shard. The pushed-commit audit refuses tracked names that collide
+  case-insensitively, rather than writing one through the other.
 
 ## 0.3.1
 

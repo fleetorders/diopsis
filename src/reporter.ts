@@ -1,6 +1,6 @@
-import { existsSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import path from 'node:path';
+import path, { dirname } from 'node:path';
 
 import {
   ACCEPTED_A11Y_FILENAME,
@@ -253,13 +253,27 @@ export default class DiopsisReporter implements Reporter {
    * Playwright's "expected" attachment points at the baseline file itself, whose name carries
    * no `-expected` suffix to sort it by — and the baseline is exactly what the report's
    * before-image should be anyway.
+   *
+   * A shard's before-image must also travel with the shard: the merge that embeds it runs on
+   * another machine, where the snapshot directory the relative path climbs up to may not
+   * exist — and `merge` refuses an artifact that resolves outside the shard's own directory,
+   * which every path to the snapshot directory does. So a shard run copies the baseline under
+   * `baselines/` inside its output directory and names that, keeping the shard self-contained
+   * and the directory check intact.
    */
   private artifactsFor(snapshotPath: string, result: TestResult): CaptureArtifacts {
     const artifacts = artifactsOf(result.attachments, this.options.outputDir);
     if (!artifacts.expected) {
       const baseline = path.join(this.options.snapshotDirAbs, snapshotPath);
       if (existsSync(baseline)) {
-        artifacts.expected = displayPath(this.options.outputDir, baseline);
+        if (this.options.shard) {
+          const copy = path.join(this.options.outputDir, 'baselines', snapshotPath);
+          mkdirSync(dirname(copy), { recursive: true });
+          copyFileSync(baseline, copy);
+          artifacts.expected = displayPath(this.options.outputDir, copy);
+        } else {
+          artifacts.expected = displayPath(this.options.outputDir, baseline);
+        }
       }
     }
     return artifacts;
@@ -487,8 +501,20 @@ export default class DiopsisReporter implements Reporter {
       const layoutCount = capture.layout?.total ?? capture.layout?.findings.length ?? 0;
       // A capture that neither needs review nor carries findings prints nothing; an
       // audited capture in 'report' mode still prints its findings even when its pixels
-      // matched, because the findings are the review.
-      if (capture.status === 'unchanged' && !capture.unstable && newFindings === 0 && layoutCount === 0) continue;
+      // matched, because the findings are the review. Incomplete coverage prints the same
+      // way: an audit that judged only part of the page must not read as a completed clean
+      // one — the finding it never reached is indistinguishable from one it never had.
+      const layoutIncomplete =
+        capture.layout?.candidateCap === true || capture.layout?.walkTruncated === true;
+      if (
+        capture.status === 'unchanged' &&
+        !capture.unstable &&
+        newFindings === 0 &&
+        layoutCount === 0 &&
+        !layoutIncomplete
+      ) {
+        continue;
+      }
       if (capture.status !== 'unchanged' || capture.unstable) {
         // A pinned locale, not the machine's: the same run must print the same figures on
         // every machine it is pasted from.
@@ -527,8 +553,9 @@ export default class DiopsisReporter implements Reporter {
       // The layout audit's line carries the width, because the same story can be broken at
       // one width and clean at another — that difference is the finding. The kinds and the
       // count come from the analysis's own totals, so a page with more findings than the
-      // display list holds still counts — and says — all of them.
-      if (layoutCount > 0 && capture.layout) {
+      // display list holds still counts — and says — all of them; a capped or truncated
+      // audit says that too, findings or none.
+      if ((layoutCount > 0 || layoutIncomplete) && capture.layout) {
         const layout = capture.layout;
         const kinds =
           layout.counts ??

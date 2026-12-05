@@ -164,6 +164,33 @@ describe('analyzeLayout — overlaps', () => {
     const b = element('div.b', { x: 0, y: 0, width: 100, height: 100 }, { kind: 'container' });
     assert.deepEqual(findingsOf([a, b], page()), []);
   });
+
+  it('judges a viewport-placed element by where it paints, outside its ancestors’ overflow', () => {
+    // A fixed-position button escapes an overflow-hidden ancestor — the viewport places it,
+    // and only a containing-block ancestor would clip it — so it is not cropped to the
+    // ancestor's box, and what it covers there is a finding.
+    const frame = element('div.frame', { x: 0, y: 0, width: 200, height: 60 }, {
+      kind: 'container',
+      crop: { x: true, y: true },
+    });
+    const fixed = element('button.fixed', { x: 240, y: 0, width: 40, height: 20 }, {
+      kind: 'control',
+      ancestors: [0],
+      fixed: true,
+    });
+    const visible = element('button.visible', { x: 240, y: 0, width: 40, height: 20 }, {
+      kind: 'control',
+    });
+    const [finding] = findingsOf([frame, fixed, visible], page());
+    assert.equal(finding?.kind, 'overlap');
+    // The same button without the fixed mark is ordinary: the frame's crop takes it out of
+    // view, and nothing is reported.
+    const ordinary = element('button.fixed', { x: 240, y: 0, width: 40, height: 20 }, {
+      kind: 'control',
+      ancestors: [0],
+    });
+    assert.deepEqual(findingsOf([frame, ordinary, visible], page()), []);
+  });
 });
 
 describe('analyzeLayout — text clips', () => {

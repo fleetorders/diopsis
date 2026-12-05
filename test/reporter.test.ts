@@ -290,6 +290,35 @@ describe('DiopsisReporter', () => {
     }
     assert.match(out, /~ a--one @320  1,234,567 px differ/);
   });
+
+  it('carries a shard’s before-image inside the shard, so the merge can embed it anywhere', async () => {
+    // A shard runs on one machine and is merged on another; a path climbing up to the
+    // snapshot directory names nothing there, and merge refuses it. The baseline travels
+    // with the shard instead, copied under baselines/ inside its own output directory.
+    const { reporter, outputDir } = await setup(stories, 0, { shard: { index: 1, total: 2 } });
+    const snapshotDirAbs = path.resolve(outputDir, '..', '__screenshots__');
+    const baseline = path.join(snapshotDirAbs, 'a--one', '320w-linux-x64.png');
+    await mkdir(path.dirname(baseline), { recursive: true });
+    await writeFile(baseline, 'baseline');
+
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        result({
+          annotations: [{ type: 'diopsis-baseline', description: 'present' }],
+        }),
+      );
+      await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+
+    const summary = await summaryAt(outputDir);
+    const capture = summary.captures.find((c) => c.storyId === 'a--one' && c.width === 320);
+    assert.equal(capture?.artifacts.expected, path.join('baselines', 'a--one', '320w-linux-x64.png'));
+    assert.equal(
+      await readFile(path.join(outputDir, capture?.artifacts.expected ?? ''), 'utf8'),
+      'baseline',
+    );
+  });
 });
 
 describe('DiopsisReporter per-story tolerance', () => {
@@ -937,6 +966,34 @@ describe('the reporter and the layout audit', () => {
     assert.equal(summary.totals.layoutFindings, 25);
     assert.match(out, /  layout    25 findings in 1 story/);
     assert.match(out, /  ! a--one @320  overlap ×24, text-clip ×1; \+23 more; overlap coverage capped/);
+  });
+
+  it('says a capped or truncated audit is incomplete even when it found nothing', async () => {
+    const { reporter, outputDir } = await setup();
+    const { out } = await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        result({
+          annotations: [
+            { type: 'diopsis-baseline', description: 'present' },
+            {
+              type: 'diopsis-layout',
+              description: JSON.stringify({
+                findings: [],
+                total: 0,
+                counts: {},
+                candidateCap: true,
+                walkTruncated: true,
+              }),
+            },
+          ],
+        }),
+      );
+      await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+    // The findings line prints with nothing to count: what the audit never judged must not
+    // read as a completed clean audit, which is what silence would say.
+    assert.match(out, /  ! a--one @320  overlap coverage capped; walk stopped at its limit/);
   });
 
   it('keeps a measured-clean width on the record — clean is a fact, not an absence', async () => {

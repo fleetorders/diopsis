@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { loadConfig } from '../config.ts';
@@ -265,8 +265,12 @@ export async function mergeCommand(options: MergeOptions): Promise<number> {
   // An artifact is read back through the shard that recorded it, so the path it names must
   // resolve inside that shard's directory: a summary naming a file elsewhere — a hand-edited
   // shard, or a malicious one — would make the merged report read and embed the bytes of a
-  // file the run never wrote.
+  // file the run never wrote. The name is checked as written, and then the file it actually
+  // names: the report's read follows symlinks, so a link planted inside the shard must
+  // resolve inside it too. A path that names nothing is left through — the report says so
+  // where its image would be — because a missing file was never a way in.
   for (const shard of shards) {
+    const realShardDir = await realpath(shard.dir);
     for (const capture of shard.summary.captures) {
       for (const kind of ['expected', 'actual', 'diff', 'shot'] as const) {
         const relative = capture.artifacts[kind];
@@ -276,6 +280,20 @@ export async function mergeCommand(options: MergeOptions): Promise<number> {
           return fail(
             `${say(shard.dir)}/summary.json names its ${kind} artifact for ` +
               `${capture.storyId} @${capture.width} outside the shard directory: ${relative}.`,
+          );
+        }
+        let real: string;
+        try {
+          real = await realpath(path.resolve(shard.dir, relative));
+        } catch {
+          continue;
+        }
+        const realRelative = path.relative(realShardDir, real);
+        if (realRelative === '' || realRelative.startsWith('..') || path.isAbsolute(realRelative)) {
+          return fail(
+            `${say(shard.dir)}/summary.json names its ${kind} artifact for ` +
+              `${capture.storyId} @${capture.width} through a symlink that leads outside the ` +
+              'shard directory.',
           );
         }
       }

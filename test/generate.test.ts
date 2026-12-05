@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { afterEach, describe, it } from 'node:test';
 
 import { resolveConfig } from '../src/config.ts';
@@ -198,11 +199,31 @@ describe('generateProject component scope', () => {
     assert.deepEqual(plan.captures.map((capture) => capture.scope), ['component', 'page']);
 
     const spec = await readFile(path.join(project.dir, 'diopsis.spec.js'), 'utf8');
-    assert.match(spec, /capture\.scope === 'component'/);
+    assert.match(spec, /capture\.scope !== 'component'/);
     assert.match(spec, /componentClip\(page\)/);
     assert.match(spec, /fullPage: clip \? true : plan\.fullPage/);
     assert.match(spec, /type: 'diopsis-scope'/);
     assert.match(spec, /'fell back to page'/);
+  });
+});
+
+describe('generateProject spec validity', () => {
+  it('emits a spec Node can parse, audits on or off', async () => {
+    // The spec is built by string templating, so nothing else guards its syntax: an escape
+    // lost in a template literal turns into a broken quoted string that every run hits.
+    // `node --check` parses without running, which is exactly the contract here.
+    const root = await scratch();
+    const config = resolveConfig({
+      layout: { mode: 'fail', widths: [480] },
+      accessibility: 'fail',
+    });
+    const { captures } = resolveMatrix(stories, config, 'linux-x64');
+    const project = await generateProject({ root, config, captures, baseUrl: 'http://x' });
+    for (const mode of ['run', 'update'] as const) {
+      await generateProject({ root, config, captures, baseUrl: 'http://x', mode });
+      const check = spawnSync(process.execPath, ['--check', path.join(project.dir, 'diopsis.spec.js')]);
+      assert.equal(check.status, 0, String(check.stderr));
+    }
   });
 });
 
@@ -443,6 +464,13 @@ describe('generateProject with the layout audit', () => {
     assert.match(spec, /if \(plan\.layout === 'fail'\)/);
     // A layout-only capture navigates and measures, and never compares.
     assert.match(spec, /if \(capture\.layoutOnly\)/);
+    // A finding at a layout-only width fails the capture like one at a compared width: a
+    // break confined to a breakpoint no baseline covers is still a break.
+    assert.match(spec, /const layoutFailure = await measureAndReport\(page, capture, await framingOf\(page, capture\)\);\s*\n\s*if \(layoutFailure\) throw new Error\(layoutFailure\);/);
+    // The evidence shot wears the comparison's framing — the clip a component-scoped
+    // capture selected, the page mode a page capture did — not a whole-page default.
+    assert.match(spec, /measureAndReport\(page, capture, clip\)/);
+    assert.match(spec, /const shot = await page\.screenshot\(\{\s*\n\s*fullPage: clip \? true : plan\.fullPage,\s*\n\s*\.\.\.\(clip \? \{ clip \} : \{\}\),/);
     // Nor does it record a baseline state: its placeholder path never exists, and
     // "missing" would classify its findings as a new story.
     assert.match(spec, /if \(!capture\.layoutOnly\) \{\s*test\.info\(\)\.annotations\.push\(\{\s*type: 'diopsis-baseline'/);

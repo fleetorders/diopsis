@@ -569,6 +569,9 @@ one verdict, and never half a story in each of two places.
 
 **Consequences:** a shard alone is not a verdict on the change; the merge is. Shard directories
 are separate so that downloading every job's artifact into one place cannot overwrite anything.
+A shard run copies each capture's baseline under `baselines/` inside its own directory, so the
+shard is whole wherever it lands and `merge` can hold every artifact — named and resolved — to
+the shard that recorded it.
 
 ## D-040 — The report embeds each image once, and references the rest
 

@@ -585,8 +585,10 @@ if (data.captures.some(c => c.accessibility && c.accessibility.violations.length
   filters.appendChild(chip('a11y', 'Accessibility'));
 }
 /* The layout audit's findings get their own chip: they sit on widths rather than stories,
-   so a story can appear clean at one width and flagged at another. */
-if (data.captures.some(c => c.layout && c.layout.findings.length)) {
+   so a story can appear clean at one width and flagged at another. An audit whose coverage
+   was capped or truncated offers it too — what it never judged is not a clean result. */
+if (data.captures.some(c => c.layout &&
+    (c.layout.findings.length || c.layout.candidateCap || c.layout.walkTruncated))) {
   filters.appendChild(chip('layout', 'Layout'));
 }
 /* Carried captures are not in data.captures — they were never shot — so the chip counts the
@@ -633,7 +635,8 @@ function inFilter(c, key) {
     : key === 'review' ? REVIEW.has(c.status)
     : key === 'unstable' ? !!c.unstable
     : key === 'a11y' ? !!(c.accessibility && c.accessibility.violations.length)
-    : key === 'layout' ? !!(c.layout && c.layout.findings.length)
+    : key === 'layout' ? !!(c.layout &&
+        (c.layout.findings.length || c.layout.candidateCap || c.layout.walkTruncated))
     : key === 'carried' ? false
     : c.status === key;
 }
@@ -1542,8 +1545,10 @@ function buildAll() {
         box.appendChild(a11yList(c.accessibility));
       }
       // The layout findings sit after the accessibility ones, both as text over the
-      // capture: the audits are siblings, never nested verdicts.
-      if (c.layout && c.layout.findings.length) {
+      // capture: the audits are siblings, never nested verdicts. Incomplete coverage is
+      // listed the same way findings are — an audit that judged only part of the page must
+      // not read as a completed clean one.
+      if (c.layout && (c.layout.findings.length || c.layout.candidateCap || c.layout.walkTruncated)) {
         box.appendChild(layoutList(c.layout));
       }
       det.appendChild(box);

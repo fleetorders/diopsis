@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
@@ -551,6 +551,26 @@ describe('accepting a merged run', () => {
     const { code, err } = await runMerge(root);
     assert.equal(code, 2);
     assert.match(err, /capture 1 lacks/);
+  });
+
+  it('refuses an artifact that is a symlink leading outside the shard', async () => {
+    // The path check reads the summary's own text; the report's read follows symlinks, so
+    // the file the path names has to resolve inside the shard too — a planted link naming
+    // a file elsewhere must not have its bytes embedded into the merged report.
+    const root = await project([
+      {
+        shard: { index: 1, total: 1 },
+        captures: [capture({ status: 'changed', artifacts: { actual: 'test-results/a-actual.png' } })],
+      },
+    ]);
+    const outside = path.join(root, 'outside-secret.png');
+    await writeFile(outside, 'png');
+    const linked = path.join(root, '.diopsis', 'shard-1-of-1', 'test-results', 'a-actual.png');
+    await rm(linked);
+    await symlink(outside, linked);
+    const { code, err } = await runMerge(root);
+    assert.equal(code, 2);
+    assert.match(err, /through a symlink that leads outside the shard directory/);
   });
 });
 

@@ -611,18 +611,38 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
       // `clip` do; a scroll container's overflow is reachable, so it is never cut-off text.
       // `crop` is read from the style, never from the measured overflow: scrollWidth sees
       // only content past the right and bottom edges, so a child past the LEFT or TOP edge of
-      // an `overflow: hidden` box — clipped just as surely — would otherwise look visible.
+      // an `overflow: hidden` box — clipped just as surely — is measured from the boxes
+      // themselves: how far the box's own descendants reach past those two edges, read from
+      // their rects, bounded so a pathological subtree cannot turn one box's read into a walk
+      // of its own.
+      const MAX_CLIPPED_DESCENDANTS = 500;
       const overflowOf = (
         element: Element,
         style: CSSStyleDeclaration,
+        rect: DOMRect,
       ): Pick<MeasuredElement, 'clip' | 'crop'> => {
         const cropX = style.overflowX !== 'visible';
         const cropY = style.overflowY !== 'visible';
         if (!cropX && !cropY) return {};
-        const hiddenX = Math.max(0, element.scrollWidth - element.clientWidth);
-        const hiddenY = Math.max(0, element.scrollHeight - element.clientHeight);
-        const clipsX = (style.overflowX === 'hidden' || style.overflowX === 'clip') && hiddenX > 1;
-        const clipsY = (style.overflowY === 'hidden' || style.overflowY === 'clip') && hiddenY > 1;
+        const clipsLeft = style.overflowX === 'hidden' || style.overflowX === 'clip';
+        const clipsTop = style.overflowY === 'hidden' || style.overflowY === 'clip';
+        let hiddenLeft = 0;
+        let hiddenTop = 0;
+        if (clipsLeft || clipsTop) {
+          for (const child of Array.from(element.querySelectorAll('*')).slice(
+            0,
+            MAX_CLIPPED_DESCENDANTS,
+          )) {
+            const box = child.getBoundingClientRect();
+            if (box.width <= 0 && box.height <= 0) continue;
+            if (clipsLeft) hiddenLeft = Math.max(hiddenLeft, rect.left - box.left);
+            if (clipsTop) hiddenTop = Math.max(hiddenTop, rect.top - box.top);
+          }
+        }
+        const hiddenX = Math.max(0, element.scrollWidth - element.clientWidth, hiddenLeft);
+        const hiddenY = Math.max(0, element.scrollHeight - element.clientHeight, hiddenTop);
+        const clipsX = clipsLeft && hiddenX > 1;
+        const clipsY = clipsTop && hiddenY > 1;
         return {
           crop: { x: cropX, y: cropY },
           ...(clipsX || clipsY
@@ -640,22 +660,60 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
 
       // The intended-overlap marking, read across shadow boundaries: `closest` stops at a
       // shadow root, so a marking on the host (or further up its light DOM) is looked for by
-      // walking hosts — otherwise content a story marked as designed would be reported.
+      // walking hosts — otherwise content a story marked as designed would be reported. A
+      // slotted element is climbed the same way through its slot: the wrapper around the
+      // slot is where the element renders, so a marking there governs it too.
       const marked = (element: Element): boolean => {
-        for (let node: Node | null = element; node; ) {
-          if (node instanceof Element && node.hasAttribute('data-diopsis-overlap')) return true;
-          if (node.parentElement) node = node.parentElement;
-          else if (node.parentNode instanceof ShadowRoot) node = node.parentNode.host;
-          else break;
+        const seen = new Set<Node>();
+        const climb = [element];
+        while (climb.length > 0) {
+          const node = climb.pop()!;
+          if (seen.has(node)) continue;
+          seen.add(node);
+          if (node instanceof Element) {
+            if (node.hasAttribute('data-diopsis-overlap')) return true;
+            if (node.assignedSlot) climb.push(node.assignedSlot);
+          }
+          if (node.parentElement) climb.push(node.parentElement);
+          else if (node.parentNode instanceof ShadowRoot) climb.push(node.parentNode.host);
         }
         return false;
       };
+
+      // Whether an element takes over the placement of a fixed-position descendant: a
+      // transform, a perspective or a filter — announced ahead of time by `will-change`, or
+      // the newer individual transform properties — or one of the containing forms of
+      // `contain`. Such an element is the containing block a `position: fixed` descendant is
+      // placed by, and its overflow clips that descendant like anyone else's; without one
+      // between it and the viewport, a fixed element paints where the viewport puts it,
+      // outside every ancestor's overflow, and the walk marks it `fixed` so the analysis
+      // treats only its own box as its cropper.
+      const holdsFixed = (style: CSSStyleDeclaration): boolean => {
+        const s = style as unknown as Record<string, string>;
+        return (
+          style.transform !== 'none' ||
+          style.perspective !== 'none' ||
+          style.filter !== 'none' ||
+          (s.backdropFilter ?? 'none') !== 'none' ||
+          (s.translate ?? 'none') !== 'none' ||
+          (s.rotate ?? 'none') !== 'none' ||
+          (s.scale ?? 'none') !== 'none' ||
+          /transform|perspective|filter/.test(style.willChange) ||
+          /paint|layout|strict|content/.test(style.contain)
+        );
+      };
+
+      // The page's own geometry, read before the walk so a plain container can be judged
+      // against the edge the page scrolls towards as it is collected.
+      const layoutViewport = document.documentElement.clientWidth;
+      const rtl =
+        getComputedStyle(document.scrollingElement ?? document.documentElement).direction === 'rtl';
 
       const elements: MeasuredElement[] = [];
       let walked = 0;
       // An explicit stack, not recursion: the walk is bounded in element count, and a deep
       // chain must not be able to trade that bound for a call-stack overflow.
-      const stack: Array<{ element: Element; collectedAncestors: number[] }> = [];
+      const stack: Array<{ element: Element; collectedAncestors: number[]; fixedHeld: boolean }> = [];
       // The first render root that matches, never several: Storybook nests `#root` inside
       // `#storybook-root`, and walking both would measure the same subtree twice — every
       // element its own overlap. `componentClip` picks its root the same way.
@@ -664,9 +722,9 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
         rootElement = document.querySelector(selector);
         if (rootElement) break;
       }
-      if (rootElement) stack.push({ element: rootElement, collectedAncestors: [] });
+      if (rootElement) stack.push({ element: rootElement, collectedAncestors: [], fixedHeld: false });
       while (stack.length > 0 && walked < limit) {
-        const { element, collectedAncestors } = stack.pop()!;
+        const { element, collectedAncestors, fixedHeld } = stack.pop()!;
         walked += 1;
         const rect = element.getBoundingClientRect();
         const style = window.getComputedStyle(element);
@@ -687,24 +745,28 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
               : text
                 ? ('text' as const)
                 : ('container' as const);
-          const { clip, crop } = overflowOf(element, style);
-          if (visible && (kind !== 'container' || crop !== undefined)) {
+          const { clip, crop } = overflowOf(element, style, rect);
+          // A plain container is collected only when it cuts content off — or when its own
+          // box reaches past the edge the page scrolls towards. The page scrolls sideways
+          // because something is that wide, and on a page of nested wrappers the wide thing
+          // is usually a container that hides nothing: uncollected, the page would scroll
+          // while every collected element sat inside the viewport, and the audit would
+          // report nothing at all.
+          const x = Math.round(rect.left);
+          const y = Math.round(rect.top);
+          const width = Math.round(rect.right) - x;
+          const pastEdge = rtl ? x < -1 : x + width > layoutViewport + 1;
+          if (visible && (kind !== 'container' || crop !== undefined || pastEdge)) {
             const index = elements.length;
-            const x = Math.round(rect.left);
-            const y = Math.round(rect.top);
             elements.push({
               selector: selectorOf(element),
               kind,
-              box: {
-                x,
-                y,
-                width: Math.round(rect.right) - x,
-                height: Math.round(rect.bottom) - y,
-              },
+              box: { x, y, width, height: Math.round(rect.bottom) - y },
               ancestors: collectedAncestors,
               ...(text ? { text } : {}),
               ...(clip ? { clip } : {}),
               ...(crop ? { crop } : {}),
+              ...(style.position === 'fixed' && !fixedHeld ? { fixed: true as const } : {}),
               ...(marked(element) ? { intended: true as const } : {}),
             });
             ancestorsForChildren = [...collectedAncestors, index];
@@ -712,28 +774,35 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
         }
         // Light-DOM children first, then an open shadow root's — its content is laid out and
         // painted like any other, and the host is its ancestor for the pairing rules. A
-        // closed root is unreachable by design: nothing can measure it. Reversed so children
-        // are visited in document order out of the stack.
+        // closed root is unreachable by design: nothing can measure it. A slot's list is its
+        // assigned elements: slotted content renders where the slot sits, inside the wrapper
+        // that surrounds it in the shadow tree, so it is walked from there — its visibility,
+        // clipping and marking read from the tree it renders in — and a child assigned to a
+        // slot is left out of the host's own list, which would otherwise measure it beside
+        // the wrapper that hides it. A slot with nothing assigned shows its fallback, its
+        // own children. Reversed so children are visited in document order out of the stack.
+        const assigned =
+          element.tagName === 'SLOT' ? (element as HTMLSlotElement).assignedElements() : [];
         const young = [
-          ...Array.from(element.children),
+          ...(assigned.length > 0 ? assigned : Array.from(element.children)),
           ...(element.shadowRoot ? Array.from(element.shadowRoot.children) : []),
         ].reverse();
         for (const child of young) {
-          stack.push({ element: child, collectedAncestors: ancestorsForChildren });
+          if (child.assignedSlot !== null && child.parentElement === element) continue;
+          stack.push({
+            element: child,
+            collectedAncestors: ancestorsForChildren,
+            fixedHeld: fixedHeld || holdsFixed(style),
+          });
         }
       }
 
-      const layoutViewport = document.documentElement.clientWidth;
       const scrollWidth = document.scrollingElement
         ? document.scrollingElement.scrollWidth
         : document.documentElement.scrollWidth;
-      const direction =
-        getComputedStyle(document.scrollingElement ?? document.documentElement).direction === 'rtl'
-          ? ('rtl' as const)
-          : ('ltr' as const);
       return {
         elements,
-        page: { viewportWidth: layoutViewport, scrollWidth, direction },
+        page: { viewportWidth: layoutViewport, scrollWidth, direction: rtl ? ('rtl' as const) : ('ltr' as const) },
         // A walk that stopped at its limit examined part of the page; the analysis says so
         // rather than letting a clean-looking half stand for the whole.
         ...(stack.length > 0 ? { truncated: true as const } : {}),

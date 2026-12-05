@@ -282,9 +282,13 @@ for (const capture of plan.captures) {
     await openStory(page, storyUrlFor(plan.baseUrl, capture.storyId, capture.globals), plan.stabilize);
 
     // A layout-only capture exists for the audit alone: it navigates and measures and never
-    // compares, because no baseline lives at its width and none ever should (D-050).
+    // compares, because no baseline lives at its width and none ever should (D-050). It is
+    // plain-form — no state, no mode — so its framing is the capture's own scope, and a
+    // finding fails it exactly as one on a compared width would: a break confined to a
+    // breakpoint no baseline covers is still a break.
     if (capture.layoutOnly) {
-      await measureAndReport(page, capture);
+      const layoutFailure = await measureAndReport(page, capture, await framingOf(page, capture));
+      if (layoutFailure) throw new Error(layoutFailure);
       return;
     }
 
@@ -297,20 +301,14 @@ for (const capture of plan.captures) {
     // for the worker's next capture, which must not inherit a held mouse button. Focus and
     // hover need no cleanup of their own; the next capture's navigation replaces the
     // document they lived in.
+    let clip;
     try {
       if (capture.state) await applyState(page, capture.state);
 
-      // A component-scoped capture photographs the rendered component alone. The clip rides a
-      // full-page screenshot so a component below the fold is reachable; a story with nothing
-      // to clip falls back to the page and says so, rather than capturing nothing. It is
-      // measured after the state, so a state that changes what is drawn changes the clip.
-      let clip;
-      if (capture.scope === 'component') {
-        clip = await componentClip(page);
-        if (!clip) {
-          test.info().annotations.push({ type: 'diopsis-scope', description: 'fell back to page' });
-        }
-      }
+      // The component framing is measured after the state, so a state that changes what is
+      // drawn changes the clip; the same framing serves the layout audit's evidence shot
+      // below, so the audit is evidenced by what the capture actually selected.
+      clip = await framingOf(page, capture);
 
       await expect(page).toHaveScreenshot(capture.segments, {
         fullPage: clip ? true : plan.fullPage,
@@ -352,31 +350,47 @@ for (const capture of plan.captures) {
     // next run measures the layout (D-050).
     let layoutFailure;
     if (capture.layout && plan.layout !== 'off') {
-      layoutFailure = await measureAndReport(page, capture);
+      layoutFailure = await measureAndReport(page, capture, clip);
     }
 
     // Both audits recorded, the capture's status can fail: whichever audit found something
     // says so in the message, so the classifier and the summary see every problem the run
-    // found, not just the first.
+    // found, not just the first. The escape keeps the newline a newline in the emitted file:
+    // a bare one inside the quoted argument would end the string and the spec's syntax with it.
     if (a11yFailure || layoutFailure) {
-      throw new Error([a11yFailure, layoutFailure].filter(Boolean).join('\n'));
+      throw new Error([a11yFailure, layoutFailure].filter(Boolean).join('\\n'));
     }
   });
+}
+
+// The framing a capture selected: a component-scoped capture clips to the rendered
+// component, which rides a full-page screenshot so a component below the fold is
+// reachable; a story with nothing to clip falls back to the page and says so, rather than
+// capturing nothing.
+async function framingOf(page, capture) {
+  if (capture.scope !== 'component') return undefined;
+  const clip = await componentClip(page);
+  if (!clip) {
+    test.info().annotations.push({ type: 'diopsis-scope', description: 'fell back to page' });
+  }
+  return clip;
 }
 
 // One width's layout measurement: walk the laid-out page, decide findings in the pure
 // module, record them whether clean or not — a measured-clean width and an unmeasured one
 // are different facts — and keep a screenshot only where there is something to see, as the
-// one artifact a layout finding has to offer. The shot wears the same masks as the compared
-// capture: a region the project configured Diopsis to hide is hidden in the review's
-// artifacts too, not only in the pixels the comparison judged.
-async function measureAndReport(page, capture) {
+// one artifact a layout finding has to offer. The shot wears the comparison's own framing
+// and masks: what the capture selected — component or page, full page or viewport — and the
+// regions the project configured Diopsis to hide are hidden in the review's artifacts too,
+// not only in the pixels the comparison judged.
+async function measureAndReport(page, capture, clip) {
   const measurement = await measureLayout(page);
   const analysis = analyzeLayout(measurement.elements, measurement.page, measurement.truncated);
   test.info().annotations.push({ type: 'diopsis-layout', description: JSON.stringify(analysis) });
   if (analysis.findings.length === 0) return undefined;
   const shot = await page.screenshot({
-    fullPage: true,
+    fullPage: clip ? true : plan.fullPage,
+    ...(clip ? { clip } : {}),
     animations: 'disabled',
     mask: plan.mask.map((selector) => page.locator(selector)),
     maskColor: '#ff00ff',
