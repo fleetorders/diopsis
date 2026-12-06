@@ -313,7 +313,9 @@ describe('DiopsisReporter', () => {
 
     const summary = await summaryAt(outputDir);
     const capture = summary.captures.find((c) => c.storyId === 'a--one' && c.width === 320);
-    assert.equal(capture?.artifacts.expected, path.join('baselines', 'a--one', '320w-linux-x64.png'));
+    // Artifact names in the summary are report paths: forward slashes on every platform,
+    // because a shard merges on a machine that may not run Windows.
+    assert.equal(capture?.artifacts.expected, 'baselines/a--one/320w-linux-x64.png');
     assert.equal(
       await readFile(path.join(outputDir, capture?.artifacts.expected ?? ''), 'utf8'),
       'baseline',
