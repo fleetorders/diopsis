@@ -804,20 +804,23 @@ same 52 unchanged and 20 changed captures, and about 8 s of the difference is D-
 **Consequences:** a new capture, with no baseline yet, still fails its test: Playwright writes
 the missing baseline and fails the test through a path the test cannot catch, so a new capture
 still restarts its worker. A capture's retakes share its timeout. A run with only unchanged
-and unstable captures exits 0, and one with anything to review exits 1.
+and unstable captures exits 0, and one with anything to review exits 1. The reporter
+carries that exit code, so `run` refuses a `--reporter` passed through to Playwright, which
+would replace it. A capture that matched on a later load and then failed its accessibility
+audit keeps no run image, since the images on disk are an earlier load's.
 
 ## D-052 — Workers come from what the process may use
 
 **Decision:** Unless the config sets `workers`, a run starts one worker per CPU the process may
 use, no more than its memory holds at 1.5 GiB each, and at least one. The CPUs are the
-process's affinity and any cgroup CPU quota, rounded down; the memory is a cgroup limit when
-one is set, else the machine's. A configured percentage is taken of the same CPU count. The
-run header prints the count and why, and `doctor` reports it and warns when a configured count
-exceeds the CPUs. `--workers` passed through to Playwright still decides.
+process's affinity (where Node reports it, from 18.14) and any cgroup CPU quota, rounded down;
+the memory is a cgroup limit when one is set, else the machine's. A configured percentage is
+taken of the same CPU count. The run header prints the count and why, and `doctor` reports it
+and warns when a configured count exceeds the CPUs. `--workers` passed through to Playwright still decides.
 
 **Why:** Playwright's default is half of what `os.cpus()` reports, and inside a container that
-is the host's CPU count. On D-050's benchmark, in a container held to two CPUs on
-a ten-CPU host, it starts five workers: they verified in 27.0 s, against 34.5 s for one
+is the host's CPU count. On D-050's benchmark, in a container held to two CPUs, it started
+five workers from the host's count: they verified in 27.0 s, against 34.5 s for one
 worker, but spent 52.4 CPU-seconds against 33.4 and held 3.6 GiB of the 4 GiB limit. With a
 quota of half a CPU the same five took 137.1 s and 68.5 CPU-seconds, where one worker took
 83.4 s and 40.1. On two whole CPUs, two workers verify in 15.0 s against 26.1 s for one, at
@@ -828,3 +831,5 @@ worker past the CPUs only waits for one, while every capture costs more.
 ten-CPU machine starts ten workers; a machine that must stay responsive sets `workers`. The
 1.5 GiB per worker comes from measuring one Storybook, about 1 GiB per added worker plus room
 for the runner and heavier stories, so a much heavier Storybook may need a lower `workers`.
+Node before 18.14 does not report affinity, so there a CPU set narrower than the host's
+counts only through a quota.

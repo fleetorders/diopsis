@@ -85,6 +85,14 @@ describe('main', () => {
     }
   });
 
+  it('refuses Playwright’s own --reporter, which would drop the reporter that fails a changed run', async () => {
+    for (const argv of [['run', '--', '--reporter=json'], ['run', '--', '--reporter', 'json']]) {
+      const { code, err } = await runMain(argv);
+      assert.equal(code, 1, argv.join(' '));
+      assert.match(err, /would replace the Diopsis reporter/);
+    }
+  });
+
   it('refuses a --shard that is not <i>/<n> between 1 and n', async () => {
     for (const bad of ['0/4', '5/4', '2', 'a/b']) {
       const { code, err } = await runMain(['run', '--shard', bad]);

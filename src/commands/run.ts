@@ -356,6 +356,20 @@ export async function runCommand(options: RunOptions): Promise<number> {
     return 1;
   }
 
+  // Playwright's own --reporter replaces the configured reporters, and the Diopsis reporter
+  // is what writes the review and fails a run whose captures differ (docs/decisions.md,
+  // D-051): without it such a run would exit 0.
+  const playwrightReporter = options.passthrough?.find(
+    (arg) => arg === '--reporter' || arg.startsWith('--reporter='),
+  );
+  if (playwrightReporter) {
+    process.stderr.write(
+      `${playwrightReporter} would replace the Diopsis reporter, which writes the report and ` +
+        'fails the run when a capture differs. Read summary.json for machine-readable results.\n',
+    );
+    return 1;
+  }
+
   const { config, filepath } = await loadConfig(options.root);
   const storybookDir = path.resolve(options.root, config.storybookDir);
 

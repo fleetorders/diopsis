@@ -952,6 +952,50 @@ describe('DiopsisReporter recorded differences', () => {
     assert.equal(status, undefined);
   });
 
+  it('keeps a matched capture’s stale images away from accept when the audit then fails it', async () => {
+    const { reporter, outputDir } = await setup(stories, 0);
+    const actual = path.join(outputDir, 'stale-actual.png');
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        recorded([pixels(12)], true, {
+          status: 'failed',
+          errors: [{ message: 'New accessibility findings: 1 in a--one (image-alt)' }],
+          attachments: [{ name: 'actual-image', contentType: 'image/png', path: actual }],
+        }),
+      );
+      await reporter.onEnd({ status: 'failed' } as FullResult);
+    });
+    const capture = (await summaryAt(outputDir)).captures.find((c) => c.storyId === 'a--one' && c.width === 320);
+    // The finding needs review; the pixels matched on the last load, so there is no run
+    // image for accept to copy over the baseline.
+    assert.equal(capture?.status, 'changed');
+    assert.equal(capture?.artifacts.actual, undefined);
+    assert.equal(capture?.diffPixels, undefined);
+    assert.equal(capture?.unstable, undefined);
+  });
+
+  it('judges a capture by its last difference when the audit fails it after every load differed', async () => {
+    const { reporter, outputDir } = await setup(stories, 0);
+    const actual = path.join(outputDir, 'a--one-320-actual.png');
+    await writeFile(actual, diffPng(20, 10));
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        recorded([pixels(12), pixels(30)], false, {
+          status: 'failed',
+          errors: [{ message: 'New accessibility findings: 1 in a--one (image-alt)' }],
+          attachments: [{ name: 'actual-image', contentType: 'image/png', path: actual }],
+        }),
+      );
+      await reporter.onEnd({ status: 'failed' } as FullResult);
+    });
+    const capture = (await summaryAt(outputDir)).captures.find((c) => c.storyId === 'a--one' && c.width === 320);
+    assert.equal(capture?.status, 'changed');
+    assert.equal(capture?.diffPixels, 30);
+    assert.ok(capture?.artifacts.actual);
+  });
+
   it('starts region work on a recorded difference at once: a passed test is never retried', async () => {
     const { reporter, outputDir } = await setup(stories, 1);
     const actualPath = path.join(outputDir, 'a--one-320-actual.png');

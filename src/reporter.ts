@@ -290,9 +290,10 @@ export default class DiopsisReporter implements Reporter {
     }
 
     // A capture that differed passed its test with the differences recorded; the last load
-    // decides it, and an earlier load that differed is what makes a match unstable. Any
-    // other result is read from the test itself, as Playwright reported it.
-    const recorded = result.status === 'passed' ? differencesOf(result) : undefined;
+    // decides it, and an earlier load that differed is what makes a match unstable. The
+    // record stands when something after the comparison failed the test, such as the
+    // accessibility audit; any other result is read from the test itself.
+    const recorded = differencesOf(result);
     const baseline = baselineOf(result);
     const differed = (message: string): ReturnType<typeof classify> =>
       classify({ passed: false, errorText: differenceText(message), baseline });
@@ -308,14 +309,19 @@ export default class DiopsisReporter implements Reporter {
           timedOut: result.status === 'timedOut',
           baseline,
         });
-    // The load that differed first, when this result's own loads disagreed.
-    const firstLoad = recorded?.matched ? differed(recorded.differences[0] ?? '') : undefined;
+    // The load that differed first, when this result's own loads disagreed and the capture
+    // matched in the end.
+    const firstLoad =
+      recorded?.matched && verdict.status === 'unchanged'
+        ? differed(recorded.differences[0] ?? '')
+        : undefined;
 
     // A capture that matched in the end shows its baseline alone: an earlier load's images
-    // were written to the same files a matching load never rewrites.
+    // were written to the same files a matching load never rewrites, and accept would copy
+    // them over the baseline.
     const artifacts = this.artifactsFor(
       planned.snapshotPath,
-      verdict.status === 'unchanged' ? [] : result.attachments,
+      verdict.status === 'unchanged' || recorded?.matched ? [] : result.attachments,
     );
     const timing = timingOf(result);
     const audited = a11yViolationsOf(result);

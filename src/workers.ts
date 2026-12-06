@@ -90,6 +90,7 @@ function cgroupMemory(probe: MachineProbe): number | undefined {
  */
 export function machineLimits(probe: MachineProbe = systemProbe): MachineLimits {
   const hostCpus = Math.max(1, probe.hostCpus());
+  // Node reports affinity from 18.14; before that only a quota narrows the host's count.
   const affinity = probe.availableParallelism?.() ?? hostCpus;
   const quota = quotaCpus(probe);
   const cpus = Math.max(1, Math.min(affinity, quota ?? affinity));
