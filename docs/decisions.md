@@ -420,7 +420,8 @@ and the terminal excludes stack frames, which would name local paths and Diopsis
 summary and an Unstable filter in the report, and it does not fail the run. A capture whose
 first attempt had no baseline keeps that verdict, because the retry would compare against the
 baseline the first attempt just wrote. `update` never retries. Unstable carries no status colour
-and does not count as needing review.
+and does not count as needing review. A capture that differs is retaken in the same page; any
+other failure is retried by Playwright in a fresh worker (D-051).
 
 **Why:** within one page the comparator already waits for two identical screenshots, so the
 flake that survives is between loads: a font that wins a race, data that differs per load.
@@ -754,3 +755,76 @@ checkouts without symlink support it materialises as a regular file containing t
 file then replaces the instructions for every agent on such a checkout: a silent failure
 strictly worse than the one it avoids. Should such agents ever matter, the pointer file is
 the shape to restore, not the symlink.
+
+## D-050 — The build is cached for the run, and identical bytes skip the comparison
+
+**Decision:** The built-in server answers every file with
+`Cache-Control: max-age=31536000, immutable`, so each worker's browser fetches and compiles
+the preview's scripts once and reuses them for every capture after. Each capture is
+photographed once and its PNG bytes compared with its baseline's before any pixel comparison:
+equal bytes are an unchanged capture, and Playwright's comparator runs only when they differ.
+Every photographed capture records in `summary.json` where its time went, as `timing`: load,
+settle, shot and compare, plus retakes and the accessibility audit when they happen.
+
+**Why:** on a machine with few CPUs a capture is CPU work, and two parts of it repeated work
+whose result could not change. The build cannot change during a run, yet with `no-store`
+every capture downloaded and compiled the preview's bundle again. And a screenshot identical to
+its baseline was still decoded and compared pixel by pixel in the test process, the largest
+share of that process's CPU. Equal bytes are equal pixels, which every tolerance passes: the
+verdict the comparator reaches on its first screenshot, without decoding either image.
+The benchmark is a 72-story Storybook of a public component library, one width, in the pinned Playwright image held to two CPUs and 4 GiB. Verifying it unchanged with one worker went from
+34.5 to 26.1 s and from 33.4 to 22.1 CPU-seconds (36.5 to 25.2 s and 37.1 to 20.8 on a
+repeat); with a quota of half a CPU, from 83.4 to 47.2 s and from 40.1 to 22.8 CPU-seconds.
+All 72 captures matched by bytes, with the verdicts unchanged.
+
+**Consequences:** the cache lives in the browser, which lives only as long as the run, and the
+server takes a fresh port every run, so a rebuilt Storybook is never served from a cache. A
+baseline set recompressed by `compress: 'auto'` (D-043) never matches by bytes, so those runs
+skip the byte check rather than pay for a screenshot that cannot match. A capture whose bytes
+differ pays one screenshot more than before and is then compared as it always was; a baseline
+written by another browser build can differ in bytes for equal pixels and takes that path too.
+
+## D-051 — A capture that differs is recorded, not failed, and retaken in the same page
+
+**Decision:** The generated spec catches the comparator's failure, records its message on the
+result, and retakes the capture from a fresh load of the same page, up to `stabilize.retries`
+times (D-032). The test passes. The reporter classifies what was recorded: the last load
+decides, and an earlier load that differed makes a match unstable. When anything needs review
+it fails the run through the reporter's own end-of-run status, so the exit code is what it
+was. Anything that is not a comparison verdict (a story that will not render, a crashed page,
+a timeout) still fails its test and is retried by Playwright as before. `update` records
+nothing: a comparison that throws there fails the update.
+
+**Why:** Playwright replaces a worker after any failed test, so every changed capture cost a
+browser start, and its retake ran in yet another browser. With 20 of the 72 captures of D-050's benchmark changed,
+one worker took 102.0 s and 118.5 CPU-seconds and started 285 processes; recorded and retaken
+in place, the same run takes 61.0 s and 58.7 CPU-seconds and starts 9. Both exit 1 with the
+same 52 unchanged and 20 changed captures, and about 8 s of the difference is D-050's.
+
+**Consequences:** a new capture, with no baseline yet, still fails its test: Playwright writes
+the missing baseline and fails the test through a path the test cannot catch, so a new capture
+still restarts its worker. A capture's retakes share its timeout. A run with only unchanged
+and unstable captures exits 0, and one with anything to review exits 1.
+
+## D-052 — Workers come from what the process may use
+
+**Decision:** Unless the config sets `workers`, a run starts one worker per CPU the process may
+use, no more than its memory holds at 1.5 GiB each, and at least one. The CPUs are the
+process's affinity and any cgroup CPU quota, rounded down; the memory is a cgroup limit when
+one is set, else the machine's. A configured percentage is taken of the same CPU count. The
+run header prints the count and why, and `doctor` reports it and warns when a configured count
+exceeds the CPUs. `--workers` passed through to Playwright still decides.
+
+**Why:** Playwright's default is half of what `os.cpus()` reports, and inside a container that
+is the host's CPU count. On D-050's benchmark, in a container held to two CPUs on
+a ten-CPU host, it starts five workers: they verified in 27.0 s, against 34.5 s for one
+worker, but spent 52.4 CPU-seconds against 33.4 and held 3.6 GiB of the 4 GiB limit. With a
+quota of half a CPU the same five took 137.1 s and 68.5 CPU-seconds, where one worker took
+83.4 s and 40.1. On two whole CPUs, two workers verify in 15.0 s against 26.1 s for one, at
+the same CPU (22.4 and 22.1 CPU-seconds). A capture keeps a browser and a test process busy, so a
+worker past the CPUs only waits for one, while every capture costs more.
+
+**Consequences:** on a large machine with no limits the default is twice Playwright's, so a
+ten-CPU machine starts ten workers; a machine that must stay responsive sets `workers`. The
+1.5 GiB per worker comes from measuring one Storybook, about 1 GiB per added worker plus room
+for the runner and heavier stories, so a much heavier Storybook may need a lower `workers`.
