@@ -24,6 +24,7 @@ import { runPlaywright } from '../runner/execute.ts';
 import { serveStatic } from '../server.ts';
 import { readStoryIndex, type StoryEntry } from '../story-index.ts';
 import { displayPath } from '../paths.ts';
+import { chooseWorkers, machineLimits, passthroughSetsWorkers } from '../workers.ts';
 
 export interface RunOptions {
   root: string;
@@ -83,6 +84,8 @@ export function headerBlock(input: {
   budget?: { weight?: { used: number; cap: number }; captures?: { used: number; cap: number } };
   /** The --changed decision, already phrased, when change-aware capture shaped the run. */
   changed?: string;
+  /** How many workers the run starts and why, already phrased; absent when nothing runs. */
+  workers?: string;
 }): string {
   // Like the loosened line, the scope line exists to make an exception visible: it appears
   // only when something departs from the whole-page default, and counts the stories that
@@ -132,6 +135,7 @@ export function headerBlock(input: {
     `  config    ${input.configSource}\n` +
     `  storybook ${input.storybookDir}\n` +
     `  baselines ${input.snapshotDir}\n` +
+    (input.workers ? `  workers   ${input.workers}\n` : '') +
     budgetLines +
     (input.changed ? `  changed   ${input.changed}\n` : '') +
     modesLine +
@@ -352,6 +356,20 @@ export async function runCommand(options: RunOptions): Promise<number> {
     return 1;
   }
 
+  // Playwright's own --reporter replaces the configured reporters, and the Diopsis reporter
+  // is what writes the review and fails a run whose captures differ (docs/decisions.md,
+  // D-051): without it such a run would exit 0.
+  const playwrightReporter = options.passthrough?.find(
+    (arg) => arg === '--reporter' || arg.startsWith('--reporter='),
+  );
+  if (playwrightReporter) {
+    process.stderr.write(
+      `${playwrightReporter} would replace the Diopsis reporter, which writes the report and ` +
+        'fails the run when a capture differs. Read summary.json for machine-readable results.\n',
+    );
+    return 1;
+  }
+
   const { config, filepath } = await loadConfig(options.root);
   const storybookDir = path.resolve(options.root, config.storybookDir);
 
@@ -539,11 +557,19 @@ export async function runCommand(options: RunOptions): Promise<number> {
     ? shardCaptures(planned, options.shard.index, options.shard.total)
     : planned;
 
+  // Sized from what this process may use, not the host's CPU count (docs/decisions.md, D-052);
+  // a --workers passed through to Playwright still overrides it there, and the header says so.
+  const workerChoice = chooseWorkers(config.workers, machineLimits());
+  const workersLine = passthroughSetsWorkers(options.passthrough)
+    ? 'set by --workers'
+    : `${workerChoice.workers} (${workerChoice.reason})`;
+
   // Captures, not stories: a viewport matrix multiplies, and every cost that matters —
   // runtime, repository weight, review effort — scales with captures (docs/decisions.md, D-046).
   process.stdout.write(
     headerBlock({
       captures: runCaptures,
+      workers: workersLine,
       ...(options.grep ? { grep: options.grep } : {}),
       ...(options.shard ? { shard: options.shard } : {}),
       ...(changedText ? { changed: changedText } : {}),
@@ -598,6 +624,7 @@ export async function runCommand(options: RunOptions): Promise<number> {
       captures: runCaptures,
       baseUrl: server.url,
       outputDir,
+      workers: workerChoice.workers,
       reporterPath: path.join(distRoot(), 'reporter.js'),
       ...(axePath ? { axePath } : {}),
       // The retries the reporter sees are the retries the generated project runs with, so
