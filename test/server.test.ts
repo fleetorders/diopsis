@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,9 +38,33 @@ describe('serveStatic', () => {
     assert.equal(body.v, 5);
   });
 
-  it('lets the browser keep the build for the run, which cannot change under it', async () => {
-    const response = await fetch(`${server.url}/index.json`);
-    assert.equal(response.headers.get('cache-control'), 'max-age=31536000, immutable');
+  it('lets the browser keep a content-hashed build file, which cannot change under its name', async () => {
+    // Written beside the fixture for this check: the names a real build hashes, in the
+    // shapes Vite and the webpack era produce.
+    const hashed = await mkdtemp(path.join(tmpdir(), 'diopsis-hashed-'));
+    temporaries.push(hashed);
+    for (const name of ['assets/preview-DRdCfBXp.js', 'assets/theme-CxHqR8k2.css', 'main.e1f4e5ac.aaa.js']) {
+      await mkdir(path.dirname(path.join(hashed, name)), { recursive: true });
+      await writeFile(path.join(hashed, name), 'x');
+    }
+    const hashedServer = await serveStatic(hashed);
+    try {
+      for (const name of ['assets/preview-DRdCfBXp.js', 'assets/theme-CxHqR8k2.css', 'main.e1f4e5ac.aaa.js']) {
+        const response = await fetch(`${hashedServer.url}/${name}`);
+        assert.equal(response.headers.get('cache-control'), 'max-age=31536000, immutable', name);
+      }
+    } finally {
+      await hashedServer.close();
+    }
+  });
+
+  it('revalidates a file whose name a later build can reuse, hashed builds included', async () => {
+    // The forever claim is made by the file's name, not the server's lifetime: the entry
+    // documents and the story index are served under names a rebuild reuses.
+    for (const name of ['iframe.html', 'index.json']) {
+      const response = await fetch(`${server.url}/${name}`);
+      assert.equal(response.headers.get('cache-control'), 'no-cache', name);
+    }
   });
 
   it('starts every run on a fresh port, so a rebuilt Storybook is never served from a cache', async () => {
@@ -91,11 +115,11 @@ describe('storyUrlFor', () => {
   });
 });
 
-const errorTemporaries: string[] = [];
+const temporaries: string[] = [];
 
 afterEach(async () => {
   await Promise.all(
-    errorTemporaries.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
+    temporaries.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
   );
 });
 
@@ -121,7 +145,7 @@ describe('serveStatic error handling', () => {
     // Windows has no read-permission bits for chmod to take away.
     if (process.platform === 'win32') return t.skip('file modes do not deny reads on Windows');
     const dir = await mkdtemp(path.join(tmpdir(), 'diopsis-server-'));
-    errorTemporaries.push(dir);
+    temporaries.push(dir);
     // stat succeeds without read permission; opening the stream then fails, which is the
     // window an unhandled stream error used to crash the process in.
     await writeFile(path.join(dir, 'denied.png'), 'x');

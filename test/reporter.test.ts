@@ -399,6 +399,7 @@ describe('DiopsisReporter flake guard', () => {
 
   it('keeps a new capture new when its retry passes against the baseline the first attempt wrote', async () => {
     const { reporter, outputDir } = await setup(stories, 1);
+    let status: unknown;
     const { out } = await withCapturedStdout(async () => {
       reporter.onTestEnd(
         testTitled('a--one @320'),
@@ -422,7 +423,7 @@ describe('DiopsisReporter flake guard', () => {
           annotations: [{ type: 'diopsis-baseline', description: 'present' }],
         }),
       );
-      await reporter.onEnd({ status: 'passed' } as FullResult);
+      status = await reporter.onEnd({ status: 'passed' } as FullResult);
     });
 
     const summary = await summaryAt(outputDir);
@@ -432,6 +433,9 @@ describe('DiopsisReporter flake guard', () => {
     assert.equal(summary.totals.new, 1);
     assert.equal(summary.totals.unstable, 0);
     assert.match(out, /\+ a--one @320  new/);
+    // The retry passed, so the reporter — not the missing-snapshot failure the retry wrote
+    // over — is what keeps a run with a new capture from exiting clean.
+    assert.deepEqual(status, { status: 'failed' });
   });
 
   it('reports a capture that differed once and matched when taken again as unstable, not changed', async () => {
@@ -950,6 +954,35 @@ describe('DiopsisReporter recorded differences', () => {
       status = await reporter.onEnd({ status: 'passed' } as FullResult);
     });
     assert.equal(status, undefined);
+  });
+
+  it('fails the capture and the run when a recorded difference cannot be read back', async () => {
+    const { reporter, outputDir } = await setup(stories, 1);
+    let status: unknown;
+    const { out } = await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        result({
+          status: 'passed',
+          annotations: [
+            { type: 'diopsis-baseline', description: 'present' },
+            // The spec writes this payload; here it is not the JSON it writes.
+            { type: 'diopsis-compare', description: '{"differences": [' },
+          ],
+        }),
+      );
+      status = await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+
+    const summary = await summaryAt(outputDir);
+    const capture = summary.captures.find((c) => c.storyId === 'a--one' && c.width === 320);
+    // A payload the spec wrote that does not read back is this tool's bug, not a clean run:
+    // the capture fails with the reason instead of being judged by its passed test status.
+    assert.equal(capture?.status, 'failed');
+    assert.match(capture?.error ?? '', /unreadable diopsis-compare annotation/);
+    assert.equal(summary.totals.failed, 1);
+    assert.deepEqual(status, { status: 'failed' });
+    assert.match(out, /\+ a--one @320  failed/);
   });
 
   it('keeps a matched capture’s stale images away from accept when the audit then fails it', async () => {

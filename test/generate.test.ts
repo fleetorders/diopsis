@@ -479,6 +479,11 @@ describe('generateProject comparison', () => {
     assert.match(spec, /type: 'diopsis-compare'/);
     assert.match(spec, /await openStory\(page, url, plan\.stabilize\);\n(\s+\/\/.*\n)*\s+matched = await shoot/);
     assert.match(spec, /bytes\.equals\(baselineBytes\)/);
-    assert.match(spec, /type: 'diopsis-timing'/);
+    // The timing annotation rides a finally around the whole capture — the retake loop
+    // included — so a capture that photographed and then threw still reports its timing.
+    assert.match(
+      spec,
+      /while \(matched !== true\) \{[\s\S]*\} finally \{\s*\n\s*test\.info\(\)\.annotations\.push\(\{ type: 'diopsis-timing'/,
+    );
   });
 });

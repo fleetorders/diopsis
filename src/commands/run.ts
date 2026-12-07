@@ -293,6 +293,33 @@ export function splitByAffected(
 }
 
 /**
+ * The Playwright test-command options that take their value as the next argument, and so
+ * can swallow a following token — a `--reporter` included — as their value. From Playwright's
+ * own test-command options; optional-value flags (`--debug [mode]`) and the variadic
+ * `--project` never swallow a token that looks like a flag. A flag not listed here leaves
+ * the next token alone, which refuses rather than misses: a wrong refusal is loud and
+ * explained, a missed replacement would silently lie about the run's verdict.
+ */
+const NEXT_ARGUMENT_FLAGS: ReadonlySet<string> = new Set([
+  '--browser', '--config', '--global-timeout', '--grep', '--grep-invert', '--last-failed-file',
+  '--max-failures', '--output', '--repeat-each', '--reporter', '--retries', '--run-agents',
+  '--shard', '--test-list', '--test-list-invert', '--timeout', '--trace', '--tsconfig',
+  '--ui-host', '--ui-port', '--update-source-method', '--workers', '-c', '-g', '-G', '-j',
+]);
+
+/** The `--reporter` Playwright would take as its own, when the passthrough passes one as a flag. */
+function reporterOverrideIn(args: readonly string[] | undefined): string | undefined {
+  const tokens = args ?? [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const arg = tokens[i];
+    if (arg === undefined) continue;
+    if (arg === '--reporter' || arg.startsWith('--reporter=')) return arg;
+    if (NEXT_ARGUMENT_FLAGS.has(arg)) i += 1; // Its value, whatever the token.
+  }
+  return undefined;
+}
+
+/**
  * Write a shard that captured nothing. The runner is not started at all — Playwright
  * treats an empty test list as a failure, and an empty shard is not one: it is a plan
  * split among more shards than it has stories, and the merge still expects its index.
@@ -359,9 +386,7 @@ export async function runCommand(options: RunOptions): Promise<number> {
   // Playwright's own --reporter replaces the configured reporters, and the Diopsis reporter
   // is what writes the review and fails a run whose captures differ (docs/decisions.md,
   // D-051): without it such a run would exit 0.
-  const playwrightReporter = options.passthrough?.find(
-    (arg) => arg === '--reporter' || arg.startsWith('--reporter='),
-  );
+  const playwrightReporter = reporterOverrideIn(options.passthrough);
   if (playwrightReporter) {
     process.stderr.write(
       `${playwrightReporter} would replace the Diopsis reporter, which writes the report and ` +

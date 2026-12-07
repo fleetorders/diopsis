@@ -348,45 +348,48 @@ for (const capture of plan.captures) {
     await page.setViewportSize({ width: capture.width, height: capture.height });
     const timing = { ...(await openStory(page, url, plan.stabilize)), shot: 0, compare: 0 };
 
-    // A story's tolerance tags were resolved against the configured comparison when the plan
-    // was written; a capture without them runs the configured comparison as it is.
-    const compare = capture.compare ?? plan.compare;
-
-    // The baseline's bytes, when comparing them can decide the capture: a baseline exists, and
-    // the set is not recompressed, which would make equal pixels unequal bytes.
-    const baselineBytes = plan.compareBytes && baseline === 'present'
-      ? readFileSync(capture.baselinePath)
-      : undefined;
-
-    // A capture that differs is recorded rather than failed, and retaken here from a fresh
-    // load of the same page (docs/decisions.md, D-051): a failed test would cost the worker
-    // its browser, and the retake a second one. A capture with no baseline is never retaken:
-    // a fresh load could only match what the first one may just have written. The retakes
-    // share the capture's timeout.
-    const differences = [];
-    let matched = await shoot(page, capture, compare, baselineBytes, timing);
-    while (matched !== true) {
-      differences.push(matched);
-      if (baseline === 'missing' || differences.length > plan.retakes) break;
-      const retaking = performance.now();
-      await openStory(page, url, plan.stabilize);
-      // A retake's phases are counted whole, under retake, not mixed into the first load's.
-      matched = await shoot(page, capture, compare, baselineBytes, { shot: 0, compare: 0 });
-      timing.retake = (timing.retake ?? 0) + Math.round(performance.now() - retaking);
-    }
-    if (differences.length > 0) {
-      test.info().annotations.push({
-        type: 'diopsis-compare',
-        description: JSON.stringify({ differences, matched: matched === true }),
-      });
-    }
-
-    // The accessibility audit: once per story and mode, on the capture the plan marked —
-    // its first width, never an interaction state — and strictly after the screenshot, so
-    // nothing it does can touch the pixels the comparison just judged. The findings ride
-    // the result as an annotation; in 'fail' mode a new finding fails the capture like a
-    // change: the page's own verdict is already recorded.
+    // Everything after the first load runs inside this try: the timing annotation rides its
+    // finally, so a capture that photographed and then threw — a retake that timed out, an
+    // audit that failed — still reports where its time went (docs/decisions.md, D-050).
     try {
+      // A story's tolerance tags were resolved against the configured comparison when the plan
+      // was written; a capture without them runs the configured comparison as it is.
+      const compare = capture.compare ?? plan.compare;
+
+      // The baseline's bytes, when comparing them can decide the capture: a baseline exists, and
+      // the set is not recompressed, which would make equal pixels unequal bytes.
+      const baselineBytes = plan.compareBytes && baseline === 'present'
+        ? readFileSync(capture.baselinePath)
+        : undefined;
+
+      // A capture that differs is recorded rather than failed, and retaken here from a fresh
+      // load of the same page (docs/decisions.md, D-051): a failed test would cost the worker
+      // its browser, and the retake a second one. A capture with no baseline is never retaken:
+      // a fresh load could only match what the first one may just have written. The retakes
+      // share the capture's timeout.
+      const differences = [];
+      let matched = await shoot(page, capture, compare, baselineBytes, timing);
+      while (matched !== true) {
+        differences.push(matched);
+        if (baseline === 'missing' || differences.length > plan.retakes) break;
+        const retaking = performance.now();
+        await openStory(page, url, plan.stabilize);
+        // A retake's phases are counted whole, under retake, not mixed into the first load's.
+        matched = await shoot(page, capture, compare, baselineBytes, { shot: 0, compare: 0 });
+        timing.retake = (timing.retake ?? 0) + Math.round(performance.now() - retaking);
+      }
+      if (differences.length > 0) {
+        test.info().annotations.push({
+          type: 'diopsis-compare',
+          description: JSON.stringify({ differences, matched: matched === true }),
+        });
+      }
+
+      // The accessibility audit: once per story and mode, on the capture the plan marked —
+      // its first width, never an interaction state — and strictly after the screenshot, so
+      // nothing it does can touch the pixels the comparison just judged. The findings ride
+      // the result as an annotation; in 'fail' mode a new finding fails the capture like a
+      // change: the page's own verdict is already recorded.
       if (capture.a11y && plan.accessibility !== 'off' && axeSource) {
         const auditing = performance.now();
         const violations = await auditAccessibility(page, axeSource);

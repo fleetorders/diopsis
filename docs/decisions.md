@@ -758,13 +758,17 @@ the shape to restore, not the symlink.
 
 ## D-050 — The build is cached for the run, and identical bytes skip the comparison
 
-**Decision:** The built-in server answers every file with
+**Decision:** The built-in server answers a file whose name carries its content hash with
 `Cache-Control: max-age=31536000, immutable`, so each worker's browser fetches and compiles
-the preview's scripts once and reuses them for every capture after. Each capture is
+the preview's scripts once and reuses them for every capture after; a name a later build can
+reuse — `iframe.html`, `index.json` — is answered with `no-cache`, so the claim rests on the
+name rather than on the server never outliving its build. Each capture is
 photographed once and its PNG bytes compared with its baseline's before any pixel comparison:
 equal bytes are an unchanged capture, and Playwright's comparator runs only when they differ.
 Every photographed capture records in `summary.json` where its time went, as `timing`: load,
-settle, shot and compare, plus retakes and the accessibility audit when they happen.
+settle, shot and compare, plus retakes and the accessibility audit when they happen — the
+record is written even when the capture then fails, from a `finally` around everything after
+its first load.
 
 **Why:** on a machine with few CPUs a capture is CPU work, and two parts of it repeated work
 whose result could not change. The build cannot change during a run, yet with `no-store`
@@ -803,11 +807,16 @@ same 52 unchanged and 20 changed captures, and about 8 s of the difference is D-
 
 **Consequences:** a new capture, with no baseline yet, still fails its test: Playwright writes
 the missing baseline and fails the test through a path the test cannot catch, so a new capture
-still restarts its worker. A capture's retakes share its timeout. A run with only unchanged
+still restarts its worker. The reporter's end-of-run status counts the new and failed captures
+too, not only the changed stories: a missing-snapshot failure retried to a pass — or Playwright
+changing what fails a test underneath — cannot let a run with something to review exit clean.
+An annotation the spec wrote that the reporter cannot read back fails its capture rather than
+falling back to the test's status. A capture's retakes share its timeout. A run with only unchanged
 and unstable captures exits 0, and one with anything to review exits 1. The reporter
 carries that exit code, so `run` refuses a `--reporter` passed through to Playwright, which
-would replace it. A capture that matched on a later load and then failed its accessibility
-audit keeps no run image, since the images on disk are an earlier load's.
+would replace it; the passthrough is read as flag-and-value pairs, so a `--reporter` that is
+another flag's value is not one. A capture that matched on a later load and then failed its
+accessibility audit keeps no run image, since the images on disk are an earlier load's.
 
 ## D-052 — Workers come from what the process may use
 

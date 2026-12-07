@@ -146,23 +146,35 @@ function a11yViolationsOf(result: TestResult): RawA11yViolation[] | undefined {
  * What the spec recorded when a capture differed: the comparator's message for each load
  * that differed, in order, and whether a later load matched. A capture that differs is
  * recorded rather than failed (docs/decisions.md, D-051), so this — not the test's status — is
- * where its verdict lives. An unreadable payload is a result this reporter did not generate.
+ * where its verdict lives. An absent annotation is a capture that never differed; a present
+ * one the spec wrote that does not read back is this reporter's own bug, and throws rather
+ * than falling back to the test's passed status, which would call the run clean.
  */
 export function differencesOf(
   result: Pick<TestResult, 'annotations'>,
 ): { differences: string[]; matched: boolean } | undefined {
   const description = result.annotations.find((a) => a.type === 'diopsis-compare')?.description;
   if (!description) return undefined;
+  const malformed = (why: string): never => {
+    throw new Error(`unreadable diopsis-compare annotation (${why}): ${description}`);
+  };
+  let parsed: { differences?: unknown; matched?: unknown };
   try {
-    const parsed = JSON.parse(description) as { differences?: unknown; matched?: unknown };
-    const differences = Array.isArray(parsed.differences)
-      ? parsed.differences.filter((item): item is string => typeof item === 'string')
-      : [];
-    if (differences.length === 0) return undefined;
-    return { differences, matched: parsed.matched === true };
+    parsed = JSON.parse(description) as { differences?: unknown; matched?: unknown };
   } catch {
-    return undefined;
+    return malformed('not JSON');
   }
+  if (parsed === null || typeof parsed !== 'object' || !Array.isArray(parsed.differences)) {
+    return malformed('differences is not an array');
+  }
+  if (!parsed.differences.every((item) => typeof item === 'string')) {
+    return malformed('a difference is not a string');
+  }
+  // The spec writes the annotation only with at least one difference and a boolean matched;
+  // anything else was not written by the spec this reporter generated.
+  if (parsed.differences.length === 0) return malformed('no differences');
+  if (typeof parsed.matched !== 'boolean') return malformed('matched is not a boolean');
+  return { differences: parsed.differences, matched: parsed.matched };
 }
 
 /** Where a capture's time went, as the spec measured it; whole milliseconds per phase. */
@@ -293,22 +305,34 @@ export default class DiopsisReporter implements Reporter {
     // decides it, and an earlier load that differed is what makes a match unstable. The
     // record stands when something after the comparison failed the test, such as the
     // accessibility audit; any other result is read from the test itself.
-    const recorded = differencesOf(result);
+    let recorded: { differences: string[]; matched: boolean } | undefined;
+    let unreadable: string | undefined;
+    try {
+      recorded = differencesOf(result);
+    } catch (error) {
+      // An annotation the spec wrote that does not read back is this tool's own bug: the
+      // capture is failed with the reason, never judged by the test's passed status, which
+      // would call a differing run clean (docs/decisions.md, D-051).
+      unreadable = error instanceof Error ? error.message : String(error);
+    }
     const baseline = baselineOf(result);
     const differed = (message: string): ReturnType<typeof classify> =>
       classify({ passed: false, errorText: differenceText(message), baseline });
-    const errorText =
-      recorded && !recorded.matched
+    const errorText = unreadable
+      ? unreadable
+      : recorded && !recorded.matched
         ? differenceText(recorded.differences[recorded.differences.length - 1] ?? '').trim()
         : errorTextOf(result).trim();
-    const verdict = recorded && !recorded.matched
+    const verdict = unreadable
       ? classify({ passed: false, errorText, baseline })
-      : classify({
-          passed: result.status === 'passed',
-          errorText,
-          timedOut: result.status === 'timedOut',
-          baseline,
-        });
+      : recorded && !recorded.matched
+        ? classify({ passed: false, errorText, baseline })
+        : classify({
+            passed: result.status === 'passed',
+            errorText,
+            timedOut: result.status === 'timedOut',
+            baseline,
+          });
     // The load that differed first, when this result's own loads disagreed and the capture
     // matched in the end.
     const firstLoad =
@@ -565,8 +589,15 @@ export default class DiopsisReporter implements Reporter {
     process.stdout.write(lines.join('\n'));
 
     // A capture that differs passed its test (docs/decisions.md, D-051), so the run's verdict
-    // is the reporter's to give: a run with anything to review fails, as it always has.
-    if (summary.mode === 'run' && runResult.status === 'passed' && summary.changedStories.length > 0) {
+    // is the reporter's to give: a run with anything to review fails, as it always has. New
+    // and failed captures normally fail through Playwright's own verdict; counted here too,
+    // so the run cannot pass if Playwright's behavior — or this reporter's reading of it —
+    // ever changes underneath.
+    if (
+      summary.mode === 'run' &&
+      runResult.status === 'passed' &&
+      (summary.changedStories.length > 0 || summary.totals.new > 0 || summary.totals.failed > 0)
+    ) {
       return { status: 'failed' };
     }
     return undefined;

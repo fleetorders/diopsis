@@ -82,8 +82,9 @@ downloaded from CI.
 `timing` says where a photographed capture's time went, in whole milliseconds: `load` from
 clearing the previous story to the parsed document, `settle` for the waits after it, `shot`
 for the interaction state, clip and screenshot, and `compare` for the pixel comparison, which is
-`0` when the screenshot's bytes equalled the baseline's. `retake` is the time spent on fresh
-loads of a capture that differed, and `audit` the accessibility audit; each appears only when
+`0` when the screenshot's bytes equalled the baseline's. `retake` is the whole round a capture
+that differed was retaken in — its fresh load, screenshot and comparison together, not only
+the load — and `audit` the accessibility audit; each appears only when
 it happened. A capture that failed before it was photographed has no `timing`.
 
 Two things are deliberate. `captures` lists every capture the run shot rather than only the changed
