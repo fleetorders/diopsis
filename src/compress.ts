@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { formatBytes } from './config.ts';
@@ -206,4 +206,55 @@ export function writeRecompressReport(outcome: RecompressOutcome): void {
   for (const batch of outcome.failedBatches) {
     process.stderr.write(`warning: oxipng failed on ${batch} — the originals were kept\n`);
   }
+}
+
+/**
+ * The file beside the baselines recording whether their bytes are a recompressor's
+ * (docs/decisions.md, D-050).
+ */
+export const BASELINE_COMPRESSION_FILENAME = 'compression.json';
+
+export interface BaselineCompression {
+  /**
+   * Whether the set holds bytes oxipng wrote: those never equal a fresh screenshot's, so the
+   * byte shortcut (docs/decisions.md, D-050) can never decide a capture against them.
+   */
+  recompressed: boolean;
+}
+
+/**
+ * What the baseline set says about its own bytes. Absent — no file, unreadable, or a shape
+ * this tool did not write — reads as undefined: a set written before the marker existed is
+ * judged as it stands, never guessed at.
+ */
+export async function readBaselineCompression(
+  dir: string,
+): Promise<BaselineCompression | undefined> {
+  let text: string;
+  try {
+    text = await readFile(path.join(dir, BASELINE_COMPRESSION_FILENAME), 'utf8');
+  } catch {
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(text) as { recompressed?: unknown };
+    return typeof parsed.recompressed === 'boolean'
+      ? { recompressed: parsed.recompressed }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Write the marker beside the baselines; a full rewrite of the set writes it unconditionally. */
+export async function writeBaselineCompression(
+  dir: string,
+  compression: BaselineCompression,
+): Promise<void> {
+  await mkdir(dir, { recursive: true });
+  await writeFile(
+    path.join(dir, BASELINE_COMPRESSION_FILENAME),
+    `${JSON.stringify(compression, null, 2)}\n`,
+    'utf8',
+  );
 }

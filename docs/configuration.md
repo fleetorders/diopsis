@@ -32,7 +32,7 @@ Every config key, and the settings a story sets for itself with a `diopsis:` tag
 | `compare.maxDiffPixelRatio` | `0.001` | Share of differing pixels tolerated |
 | `compare.maxDiffPixels` | unset | Number of differing pixels tolerated; with the ratio, the stricter applies |
 | `timeout` | `30000` | Per-capture timeout, ms |
-| `workers` | Playwright's default | Parallel workers |
+| `workers` | One per CPU the run may use, within its memory | Parallel workers: a count, or a percentage like `"50%"` of the CPUs the run may use. A container's CPU and memory limits count, not the host's |
 | `outputDir` | `.diopsis` | Where the report and summary are written |
 
 

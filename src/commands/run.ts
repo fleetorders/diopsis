@@ -1,11 +1,16 @@
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { consideredFiles, readPreviewStats, resolveAffected } from '../affected.ts';
 import { baselineWeight } from '../baselines.ts';
 import { resolveAxePath } from '../accessibility.ts';
-import { recompressBaselines, writeRecompressReport } from '../compress.ts';
+import {
+  readBaselineCompression,
+  recompressBaselines,
+  writeBaselineCompression,
+  writeRecompressReport,
+} from '../compress.ts';
 import { formatBytes, loadConfig, parseSize, type DiopsisConfig } from '../config.ts';
 import { gitLines, gitPrefix, isGitRepo, refExists } from '../git.ts';
 import {
@@ -24,6 +29,7 @@ import { runPlaywright } from '../runner/execute.ts';
 import { serveStatic } from '../server.ts';
 import { readStoryIndex, type StoryEntry } from '../story-index.ts';
 import { displayPath } from '../paths.ts';
+import { chooseWorkers, machineLimits, passthroughSetsWorkers } from '../workers.ts';
 
 export interface RunOptions {
   root: string;
@@ -42,6 +48,40 @@ export interface RunOptions {
   keep?: boolean;
   /** Playwright pass-through arguments. */
   passthrough?: string[];
+}
+
+/**
+ * The run's exit code, decided from the summary the reporter wrote and not only from
+ * Playwright's own status: a run with anything to review fails (docs/decisions.md, D-051),
+ * and the reporter's end-of-run override of the status is honoured only by newer Playwright
+ * versions — the summary is the verdict both of them write. A summary that cannot be read
+ * leaves Playwright's exit code to stand: the reporter failed to finish at all, and that
+ * failure is Playwright's to report. The code is only ever raised, never lowered: a test
+ * that genuinely failed still fails the run whatever the summary counts.
+ */
+export function exitFromSummary(summary: unknown, playwrightExit: number): number {
+  if (summary === null || typeof summary !== 'object') return playwrightExit;
+  const { mode, changedStories, totals } = summary as {
+    mode?: unknown;
+    changedStories?: unknown;
+    totals?: { new?: unknown; failed?: unknown };
+  };
+  if (mode !== 'run') return playwrightExit;
+  const reviewable =
+    (Array.isArray(changedStories) && changedStories.length > 0) ||
+    (totals !== null && typeof totals === 'object' &&
+      ((typeof totals.new === 'number' && totals.new > 0) ||
+        (typeof totals.failed === 'number' && totals.failed > 0)));
+  return reviewable ? 1 : playwrightExit;
+}
+
+/** A summary.json as the reporter wrote it, or undefined when there is nothing readable. */
+async function readRunSummary(outputDir: string): Promise<unknown> {
+  try {
+    return JSON.parse(await readFile(path.join(outputDir, 'summary.json'), 'utf8')) as unknown;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -83,6 +123,8 @@ export function headerBlock(input: {
   budget?: { weight?: { used: number; cap: number }; captures?: { used: number; cap: number } };
   /** The --changed decision, already phrased, when change-aware capture shaped the run. */
   changed?: string;
+  /** How many workers the run starts and why, already phrased; absent when nothing runs. */
+  workers?: string;
 }): string {
   // Like the loosened line, the scope line exists to make an exception visible: it appears
   // only when something departs from the whole-page default, and counts the stories that
@@ -132,6 +174,7 @@ export function headerBlock(input: {
     `  config    ${input.configSource}\n` +
     `  storybook ${input.storybookDir}\n` +
     `  baselines ${input.snapshotDir}\n` +
+    (input.workers ? `  workers   ${input.workers}\n` : '') +
     budgetLines +
     (input.changed ? `  changed   ${input.changed}\n` : '') +
     modesLine +
@@ -289,6 +332,33 @@ export function splitByAffected(
 }
 
 /**
+ * The Playwright test-command options that take their value as the next argument, and so
+ * can swallow a following token — a `--reporter` included — as their value. From Playwright's
+ * own test-command options; optional-value flags (`--debug [mode]`) and the variadic
+ * `--project` never swallow a token that looks like a flag. A flag not listed here leaves
+ * the next token alone, which refuses rather than misses: a wrong refusal is loud and
+ * explained, a missed replacement would silently lie about the run's verdict.
+ */
+const NEXT_ARGUMENT_FLAGS: ReadonlySet<string> = new Set([
+  '--browser', '--config', '--global-timeout', '--grep', '--grep-invert', '--last-failed-file',
+  '--max-failures', '--output', '--repeat-each', '--reporter', '--retries', '--run-agents',
+  '--shard', '--test-list', '--test-list-invert', '--timeout', '--trace', '--tsconfig',
+  '--ui-host', '--ui-port', '--update-source-method', '--workers', '-c', '-g', '-G', '-j',
+]);
+
+/** The `--reporter` Playwright would take as its own, when the passthrough passes one as a flag. */
+function reporterOverrideIn(args: readonly string[] | undefined): string | undefined {
+  const tokens = args ?? [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const arg = tokens[i];
+    if (arg === undefined) continue;
+    if (arg === '--reporter' || arg.startsWith('--reporter=')) return arg;
+    if (NEXT_ARGUMENT_FLAGS.has(arg)) i += 1; // Its value, whatever the token.
+  }
+  return undefined;
+}
+
+/**
  * Write a shard that captured nothing. The runner is not started at all — Playwright
  * treats an empty test list as a failure, and an empty shard is not one: it is a plan
  * split among more shards than it has stories, and the merge still expects its index.
@@ -352,6 +422,18 @@ export async function runCommand(options: RunOptions): Promise<number> {
     return 1;
   }
 
+  // Playwright's own --reporter replaces the configured reporters, and the Diopsis reporter
+  // is what writes the review and fails a run whose captures differ (docs/decisions.md,
+  // D-051): without it such a run would exit 0.
+  const playwrightReporter = reporterOverrideIn(options.passthrough);
+  if (playwrightReporter) {
+    process.stderr.write(
+      `${playwrightReporter} would replace the Diopsis reporter, which writes the report and ` +
+        'fails the run when a capture differs. Read summary.json for machine-readable results.\n',
+    );
+    return 1;
+  }
+
   const { config, filepath } = await loadConfig(options.root);
   const storybookDir = path.resolve(options.root, config.storybookDir);
 
@@ -373,6 +455,22 @@ export async function runCommand(options: RunOptions): Promise<number> {
       process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
       return 1;
     }
+  }
+
+  // The byte shortcut (docs/decisions.md, D-050) is only sound against bytes the browser's
+  // own encoder wrote: a set recompressed under compress "auto" (docs/decisions.md, D-043)
+  // can never byte-match a fresh screenshot, so every capture would pay for one that cannot
+  // decide it. The marker the last update or accept wrote beside the baselines says which
+  // kind of bytes the set is.
+  const snapshotDirAbs = path.resolve(options.root, config.snapshotDir);
+  const baselineCompression = await readBaselineCompression(snapshotDirAbs);
+  const compareBytes = config.compress !== 'auto' && baselineCompression?.recompressed !== true;
+  if (config.compress !== 'auto' && baselineCompression?.recompressed === true) {
+    process.stderr.write(
+      `warning: compress is "off" but the baselines in ${config.snapshotDir} were written ` +
+        'recompressed — their bytes can never equal a screenshot\'s, so captures compare ' +
+        'pixels only. Re-run diopsis update to rewrite them, or set compress to "auto".\n',
+    );
   }
 
   const stories = await readStoryIndex(storybookDir);
@@ -539,11 +637,19 @@ export async function runCommand(options: RunOptions): Promise<number> {
     ? shardCaptures(planned, options.shard.index, options.shard.total)
     : planned;
 
+  // Sized from what this process may use, not the host's CPU count (docs/decisions.md, D-052);
+  // a --workers passed through to Playwright still overrides it there, and the header says so.
+  const workerChoice = chooseWorkers(config.workers, machineLimits());
+  const workersLine = passthroughSetsWorkers(options.passthrough)
+    ? 'set by --workers'
+    : `${workerChoice.workers} (${workerChoice.reason})`;
+
   // Captures, not stories: a viewport matrix multiplies, and every cost that matters —
   // runtime, repository weight, review effort — scales with captures (docs/decisions.md, D-046).
   process.stdout.write(
     headerBlock({
       captures: runCaptures,
+      workers: workersLine,
       ...(options.grep ? { grep: options.grep } : {}),
       ...(options.shard ? { shard: options.shard } : {}),
       ...(changedText ? { changed: changedText } : {}),
@@ -598,6 +704,8 @@ export async function runCommand(options: RunOptions): Promise<number> {
       captures: runCaptures,
       baseUrl: server.url,
       outputDir,
+      workers: workerChoice.workers,
+      compareBytes,
       reporterPath: path.join(distRoot(), 'reporter.js'),
       ...(axePath ? { axePath } : {}),
       // The retries the reporter sees are the retries the generated project runs with, so
@@ -607,7 +715,7 @@ export async function runCommand(options: RunOptions): Promise<number> {
         planPath: path.join(projectDir(options.root), 'plan.json'),
         outputDir,
         snapshotDir: config.snapshotDir,
-        snapshotDirAbs: path.resolve(options.root, config.snapshotDir),
+        snapshotDirAbs,
         mode,
         ...(options.shard
           ? { shard: options.shard, acceptFrom: displayPath(options.root, outputDir) }
@@ -624,19 +732,29 @@ export async function runCommand(options: RunOptions): Promise<number> {
     const args = [...(options.passthrough ?? [])];
     if (options.update) args.push('--update-snapshots=all');
 
-    const exit = await runPlaywright({ root: options.root, configPath: project.configPath, args });
+    const playwrightExit = await runPlaywright({ root: options.root, configPath: project.configPath, args });
 
-    // Update is the one mode that writes baselines, so it is the one that recompresses
-    // them: every capture planned above wrote its baseline, and only those files are
-    // touched. A capture that failed to write is simply not there to recompress.
-    if (options.update && config.compress === 'auto') {
-      const written = planned
-        .map((capture) => path.join(path.resolve(options.root, config.snapshotDir), capture.snapshotPath))
-        .filter((file) => existsSync(file));
-      writeRecompressReport(await recompressBaselines({ files: written, root: options.root }));
+    // Update is the one mode that writes baselines, so it is the one that recompresses them
+    // and rewrites the compression marker: only the files the captures planned above wrote
+    // are touched — a capture that failed to write is simply not there to recompress. A
+    // --grep or --shard update rewrites part of the set, so what the marker said about the
+    // rest still stands; a whole-matrix update replaces it.
+    if (options.update) {
+      let recompressed = 0;
+      if (config.compress === 'auto') {
+        const written = planned
+          .map((capture) => path.join(snapshotDirAbs, capture.snapshotPath))
+          .filter((file) => existsSync(file));
+        const outcome = await recompressBaselines({ files: written, root: options.root });
+        writeRecompressReport(outcome);
+        recompressed = outcome.kind === 'done' ? outcome.compressed : 0;
+      }
+      const wholeMatrix = options.grep === undefined && options.shard === undefined;
+      const prior = wholeMatrix ? false : baselineCompression?.recompressed === true;
+      await writeBaselineCompression(snapshotDirAbs, { recompressed: prior || recompressed > 0 });
     }
 
-    return exit;
+    return exitFromSummary(await readRunSummary(outputDir), playwrightExit);
   } finally {
     await server.close();
     if (project && !options.keep) await project.cleanup();

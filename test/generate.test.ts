@@ -297,6 +297,16 @@ describe('generateProject workers', () => {
     assert.match(configSource, /workers: "50%",/);
   });
 
+  it('writes the worker count the run settled on over the config’s own setting', async () => {
+    const root = await scratch();
+    const config = resolveConfig({ workers: '50%' });
+    const { captures } = resolveMatrix(stories, config, 'linux-x64');
+    const project = await generateProject({ root, config, captures, baseUrl: 'http://x', workers: 2 });
+    const configSource = await readFile(project.configPath, 'utf8');
+    assert.match(configSource, /workers: 2,/);
+    assert.doesNotMatch(configSource, /50%/);
+  });
+
   it('emits a numeric workers setting as a number', async () => {
     const root = await scratch();
     const config = resolveConfig({ workers: 4 });
@@ -421,5 +431,102 @@ describe('generateProject with the accessibility audit', () => {
     });
     const updatePlan = JSON.parse(await readFile(update.planPath, 'utf8')) as { accessibility: string };
     assert.equal(updatePlan.accessibility, 'report');
+  });
+});
+
+describe('generateProject comparison', () => {
+  async function planOf(config = resolveConfig(), mode?: 'update') {
+    const root = await scratch();
+    const { captures } = resolveMatrix(stories, config, 'linux-x64');
+    const project = await generateProject({
+      root,
+      config,
+      captures,
+      baseUrl: 'http://x',
+      ...(mode ? { mode } : {}),
+    });
+    return {
+      plan: JSON.parse(await readFile(project.planPath, 'utf8')) as {
+        mode: string;
+        retakes: number;
+        compareBytes: boolean;
+      },
+      spec: await readFile(path.join(project.dir, 'diopsis.spec.js'), 'utf8'),
+    };
+  }
+
+  it('retakes a capture that differs as often as the config retries, and never in an update', async () => {
+    assert.equal((await planOf(resolveConfig({ stabilize: { retries: 2 } }))).plan.retakes, 2);
+    assert.equal((await planOf(resolveConfig({ stabilize: { retries: 2 } }), 'update')).plan.retakes, 0);
+  });
+
+  it('fails an update whose comparison throws, rather than recording it', async () => {
+    const { plan, spec } = await planOf(resolveConfig(), 'update');
+    assert.equal(plan.mode, 'update');
+    assert.match(spec, /if \(page\.isClosed\(\) \|\| plan\.mode === 'update'\) throw error;/);
+  });
+
+  it('compares bytes first unless baselines are recompressed, which makes equal pixels unequal bytes', async () => {
+    assert.equal((await planOf()).plan.compareBytes, true);
+    assert.equal((await planOf(resolveConfig({ compress: 'auto' }))).plan.compareBytes, false);
+  });
+
+  it('lets a run override the byte comparison a config would ask for', async () => {
+    // A run that found the baseline set recompressed passes false whatever compress says,
+    // so a screenshot whose bytes can never match is not paid for capture after capture.
+    const root = await scratch();
+    const config = resolveConfig();
+    const { captures } = resolveMatrix(stories, config, 'linux-x64');
+    const project = await generateProject({
+      root,
+      config,
+      captures,
+      baseUrl: 'http://x',
+      compareBytes: false,
+    });
+    const plan = JSON.parse(await readFile(project.planPath, 'utf8')) as { compareBytes: boolean };
+    assert.equal(plan.compareBytes, false);
+  });
+
+  it('records only the comparator’s own verdict, and throws anything else', async () => {
+    const { spec } = await planOf();
+    // An expect failure carries its result; one that compared a screenshot leaves the actual
+    // beside it, and a baseline the spec found missing is decided by the filesystem. A
+    // timeout or a capture that never happened is rethrown, not recorded as a difference.
+    assert.match(spec, /error\.matcherResult/);
+    assert.match(spec, /attachment\.path\.endsWith\('-actual\.png'\)/);
+    assert.match(
+      spec,
+      /verdict\?\.name === 'toHaveScreenshot' && \(compared \|\| baseline === 'missing'\)/,
+    );
+  });
+
+  it('records the load that differed before a retake’s error fails the test', async () => {
+    const { spec } = await planOf();
+    // A retake that dies mid-load must not discard the first load's difference: the record
+    // is written in a catch around the retake loop, and the reporter reads a record from a
+    // failed result too, so the difference is not re-decided by a retry in a fresh worker.
+    assert.match(
+      spec,
+      /catch \(error\) \{\n\s+\/\/ A retake that dies[\s\S]*?type: 'diopsis-compare',\s*\n\s*description: JSON\.stringify\(\{ differences, matched: false \}\),\s*\n\s*\}\);\s*\n\s*throw error;/,
+    );
+    // The retake's time is still counted when it dies, not only when it returns.
+    assert.match(spec, /matched = await shoot[\s\S]*?\} finally \{\s*\n\s*timing\.retake/);
+  });
+
+  it('records a difference instead of failing the test, and retakes in the same page', async () => {
+    const { spec } = await planOf();
+    // The comparator's failure is caught, recorded and followed by a fresh load; a test that
+    // threw would cost the worker its browser.
+    assert.match(spec, /catch \(error\) \{\n\s+\/\/ A page that closed/);
+    assert.match(spec, /type: 'diopsis-compare'/);
+    assert.match(spec, /await openStory\(page, url, plan\.stabilize\);\n(\s+\/\/.*\n)*\s+matched = await shoot/);
+    assert.match(spec, /bytes\.equals\(baselineBytes\)/);
+    // The timing annotation rides a finally around the whole capture — the retake loop
+    // included — so a capture that photographed and then threw still reports its timing.
+    assert.match(
+      spec,
+      /while \(matched !== true\) \{[\s\S]*\} finally \{\s*\n\s*test\.info\(\)\.annotations\.push\(\{ type: 'diopsis-timing'/,
+    );
   });
 });
