@@ -85,6 +85,27 @@ describe('main', () => {
     }
   });
 
+  it('refuses Playwright’s own --reporter, which would drop the reporter that fails a changed run', async () => {
+    for (const argv of [['run', '--', '--reporter=json'], ['run', '--', '--reporter', 'json']]) {
+      const { code, err } = await runMain(argv);
+      assert.equal(code, 1, argv.join(' '));
+      assert.match(err, /would replace the Diopsis reporter/);
+    }
+  });
+
+  it('lets a --reporter that is another flag’s value through the refusal', async () => {
+    // A pattern named --reporter, not a reporter: the passthrough is read as
+    // flag-and-value pairs, so the refusal cannot fire on a value.
+    for (const argv of [
+      ['run', '--', '--grep', '--reporter'],
+      ['run', '--', '-g', '--reporter'],
+      ['run', '--', '--grep-invert', '--reporter'],
+    ]) {
+      const { err } = await runMain(argv);
+      assert.doesNotMatch(err, /would replace the Diopsis reporter/, argv.join(' '));
+    }
+  });
+
   it('refuses a --shard that is not <i>/<n> between 1 and n', async () => {
     for (const bad of ['0/4', '5/4', '2', 'a/b']) {
       const { code, err } = await runMain(['run', '--shard', bad]);

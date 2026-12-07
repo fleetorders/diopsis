@@ -33,6 +33,14 @@ export interface StaticServer {
 }
 
 /**
+ * A build file whose name carries its content hash — Vite's `preview-DRdCfBXp.js`, the
+ * webpack era's `main.e1f4e5ac.aaa.js` — is content-addressed: the name changes when the
+ * bytes do, so what it serves may be kept forever. Every other name, `iframe.html` and
+ * `index.json` included, is one a later build can reuse for different bytes.
+ */
+const HASHED_BASENAME = /[-.][0-9a-z]{6,}(?:\.[0-9a-z]+)*\.[a-z0-9]+$/i;
+
+/**
  * Minimal static file server for the built Storybook.
  *
  * A dependency would buy nothing here: the surface is one GET handler, and owning it keeps
@@ -86,7 +94,16 @@ export async function serveStatic(root: string, port = 0): Promise<StaticServer>
             'Content-Type':
               MIME_TYPES[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream',
             'Content-Length': fileInfo.size,
-            'Cache-Control': 'no-store',
+            // The build is the same file for the whole run, so a browser may keep what it
+            // fetched: every capture after a worker's first reuses the preview's scripts
+            // instead of fetching and compiling them again. Forever-caching is claimed by
+            // the file's name, not by the server's lifetime: a name carrying its content
+            // hash is content-addressed and can be kept, while a name a later build may
+            // reuse — iframe.html, index.json — is revalidated every use (docs/decisions.md,
+            // D-050).
+            'Cache-Control': HASHED_BASENAME.test(path.basename(filePath))
+              ? 'max-age=31536000, immutable'
+              : 'no-cache',
           });
           stream.pipe(res);
         });

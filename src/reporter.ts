@@ -26,10 +26,12 @@ import {
   classify,
   indexPlanByTitle,
   NOT_RUN,
+  TIMING_KEYS,
   totalsFor,
   type CaptureArtifacts,
   type CaptureResult,
   type CaptureStatus,
+  type CaptureTiming,
   type CarriedCapture,
   type RunSummary,
 } from './report/summary.ts';
@@ -140,6 +142,65 @@ function a11yViolationsOf(result: TestResult): RawA11yViolation[] | undefined {
   }
 }
 
+/**
+ * What the spec recorded when a capture differed: the comparator's message for each load
+ * that differed, in order, and whether a later load matched. A capture that differs is
+ * recorded rather than failed (docs/decisions.md, D-051), so this — not the test's status — is
+ * where its verdict lives. An absent annotation is a capture that never differed; a present
+ * one the spec wrote that does not read back is this reporter's own bug, and throws rather
+ * than falling back to the test's passed status, which would call the run clean.
+ */
+export function differencesOf(
+  result: Pick<TestResult, 'annotations'>,
+): { differences: string[]; matched: boolean } | undefined {
+  const description = result.annotations.find((a) => a.type === 'diopsis-compare')?.description;
+  if (!description) return undefined;
+  const malformed = (why: string): never => {
+    throw new Error(`unreadable diopsis-compare annotation (${why}): ${description}`);
+  };
+  let parsed: { differences?: unknown; matched?: unknown };
+  try {
+    parsed = JSON.parse(description) as { differences?: unknown; matched?: unknown };
+  } catch {
+    return malformed('not JSON');
+  }
+  if (parsed === null || typeof parsed !== 'object' || !Array.isArray(parsed.differences)) {
+    return malformed('differences is not an array');
+  }
+  if (!parsed.differences.every((item) => typeof item === 'string')) {
+    return malformed('a difference is not a string');
+  }
+  // The spec writes the annotation only with at least one difference and a boolean matched;
+  // anything else was not written by the spec this reporter generated.
+  if (parsed.differences.length === 0) return malformed('no differences');
+  if (typeof parsed.matched !== 'boolean') return malformed('matched is not a boolean');
+  return { differences: parsed.differences, matched: parsed.matched };
+}
+
+/** Where a capture's time went, as the spec measured it; whole milliseconds per phase. */
+export function timingOf(result: Pick<TestResult, 'annotations'>): CaptureTiming | undefined {
+  const description = result.annotations.find((a) => a.type === 'diopsis-timing')?.description;
+  if (!description) return undefined;
+  try {
+    const parsed = JSON.parse(description) as Record<string, unknown>;
+    const timing: CaptureTiming = { load: 0, settle: 0, shot: 0, compare: 0 };
+    for (const key of TIMING_KEYS) {
+      const value = parsed[key];
+      if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+        timing[key] = Math.round(value);
+      }
+    }
+    return timing;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The comparator's message as a reader sees it: no colour, no stack frames. */
+function differenceText(message: string): string {
+  return errorTextOf({ status: 'failed', errors: [{ message }] });
+}
+
 /** A capture the run never reached still has to appear in the summary, as not-run. */
 function notRunCapture(planned: PlannedCapture): CaptureResult {
   return {
@@ -206,8 +267,11 @@ export default class DiopsisReporter implements Reporter {
    * no `-expected` suffix to sort it by — and the baseline is exactly what the report's
    * before-image should be anyway.
    */
-  private artifactsFor(snapshotPath: string, result: TestResult): CaptureArtifacts {
-    const artifacts = artifactsOf(result.attachments, this.options.outputDir);
+  private artifactsFor(
+    snapshotPath: string,
+    attachments: TestResult['attachments'],
+  ): CaptureArtifacts {
+    const artifacts = artifactsOf(attachments, this.options.outputDir);
     if (!artifacts.expected) {
       const baseline = path.join(this.options.snapshotDirAbs, snapshotPath);
       if (existsSync(baseline)) {
@@ -237,15 +301,53 @@ export default class DiopsisReporter implements Reporter {
       return;
     }
 
-    const errorText = errorTextOf(result).trim();
-    const verdict = classify({
-      passed: result.status === 'passed',
-      errorText,
-      timedOut: result.status === 'timedOut',
-      baseline: baselineOf(result),
-    });
+    // A capture that differed passed its test with the differences recorded; the last load
+    // decides it, and an earlier load that differed is what makes a match unstable. The
+    // record stands when something after the comparison failed the test, such as the
+    // accessibility audit; any other result is read from the test itself.
+    let recorded: { differences: string[]; matched: boolean } | undefined;
+    let unreadable: string | undefined;
+    try {
+      recorded = differencesOf(result);
+    } catch (error) {
+      // An annotation the spec wrote that does not read back is this tool's own bug: the
+      // capture is failed with the reason, never judged by the test's passed status, which
+      // would call a differing run clean (docs/decisions.md, D-051).
+      unreadable = error instanceof Error ? error.message : String(error);
+    }
+    const baseline = baselineOf(result);
+    const differed = (message: string): ReturnType<typeof classify> =>
+      classify({ passed: false, errorText: differenceText(message), baseline });
+    const errorText = unreadable
+      ? unreadable
+      : recorded && !recorded.matched
+        ? differenceText(recorded.differences[recorded.differences.length - 1] ?? '').trim()
+        : errorTextOf(result).trim();
+    const verdict = unreadable
+      ? classify({ passed: false, errorText, baseline })
+      : recorded && !recorded.matched
+        ? classify({ passed: false, errorText, baseline })
+        : classify({
+            passed: result.status === 'passed',
+            errorText,
+            timedOut: result.status === 'timedOut',
+            baseline,
+          });
+    // The load that differed first, when this result's own loads disagreed and the capture
+    // matched in the end.
+    const firstLoad =
+      recorded?.matched && verdict.status === 'unchanged'
+        ? differed(recorded.differences[0] ?? '')
+        : undefined;
 
-    const artifacts = this.artifactsFor(planned.snapshotPath, result);
+    // A capture that matched in the end shows its baseline alone: an earlier load's images
+    // were written to the same files a matching load never rewrites, and accept would copy
+    // them over the baseline.
+    const artifacts = this.artifactsFor(
+      planned.snapshotPath,
+      verdict.status === 'unchanged' || recorded?.matched ? [] : result.attachments,
+    );
+    const timing = timingOf(result);
     const audited = a11yViolationsOf(result);
     const marked = audited
       ? markViolations(audited, acceptedFor(this.acceptedA11y, planned.storyId, planned.mode))
@@ -270,16 +372,24 @@ export default class DiopsisReporter implements Reporter {
       ...(marked
         ? { accessibility: { violations: marked.violations, new: marked.newCount } }
         : {}),
+      ...(timing ? { timing } : {}),
       artifacts,
     };
 
     const first = this.firstAttempts.get(planned.title);
     if (!first) {
+      // The first load this capture had: within this result when its own loads disagreed.
+      const opening = firstLoad ?? verdict;
       this.firstAttempts.set(planned.title, {
-        status: verdict.status,
-        ...(verdict.diffPixels === undefined ? {} : { diffPixels: verdict.diffPixels }),
+        status: opening.status,
+        ...(opening.diffPixels === undefined ? {} : { diffPixels: opening.diffPixels }),
       });
       if (verdict.status === 'new') this.latchedNew.add(planned.title);
+      if (firstLoad) {
+        capture.unstable = true;
+        capture.unstableStatus = firstLoad.status;
+        if (firstLoad.diffPixels !== undefined) capture.unstableDiffPixels = firstLoad.diffPixels;
+      }
     } else if (this.latchedNew.has(planned.title)) {
       // The retry of a new capture compared against the baseline the first attempt wrote;
       // whatever it says, the capture is new.
@@ -298,8 +408,10 @@ export default class DiopsisReporter implements Reporter {
     // Where the capture changed is asked for after the run, so the work starts now, off
     // this callback's critical path, and fills the result in as captures continue — but
     // only on the attempt that decides the capture: while a retry can still replace this
-    // result, its diff is not the one the report will show.
-    if (verdict.status === 'changed' && artifacts.diff && (result.retry ?? 0) >= this.options.retries) {
+    // result, its diff is not the one the report will show. A passed result is never
+    // retried, so a difference it recorded is final.
+    const final = result.status === 'passed' || (result.retry ?? 0) >= this.options.retries;
+    if (verdict.status === 'changed' && artifacts.diff && final) {
       const actual = artifacts.actual
         ? path.resolve(this.options.outputDir, artifacts.actual)
         : undefined;
@@ -337,7 +449,7 @@ export default class DiopsisReporter implements Reporter {
     }
   }
 
-  async onEnd(runResult: FullResult): Promise<void> {
+  async onEnd(runResult: FullResult): Promise<{ status?: FullResult['status'] } | undefined> {
     // Every region pass must land before the summary freezes the results it mutates.
     await Promise.all(this.regionWork);
     const interrupted = runResult.status === 'interrupted';
@@ -475,5 +587,19 @@ export default class DiopsisReporter implements Reporter {
     }
     lines.push('');
     process.stdout.write(lines.join('\n'));
+
+    // A capture that differs passed its test (docs/decisions.md, D-051), so the run's verdict
+    // is the reporter's to give: a run with anything to review fails, as it always has. New
+    // and failed captures normally fail through Playwright's own verdict; counted here too,
+    // so the run cannot pass if Playwright's behavior — or this reporter's reading of it —
+    // ever changes underneath.
+    if (
+      summary.mode === 'run' &&
+      runResult.status === 'passed' &&
+      (summary.changedStories.length > 0 || summary.totals.new > 0 || summary.totals.failed > 0)
+    ) {
+      return { status: 'failed' };
+    }
+    return undefined;
   }
 }
