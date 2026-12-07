@@ -5,7 +5,10 @@ import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 
 import {
+  BASELINE_COMPRESSION_FILENAME,
+  readBaselineCompression,
   recompressBaselines,
+  writeBaselineCompression,
   writeRecompressReport,
   type RecompressOutcome,
 } from '../src/compress.ts';
@@ -195,5 +198,36 @@ echo "$files" >> "${calls}"`,
       '100',
       '50',
     ]);
+  });
+});
+
+describe('baseline compression marker', () => {
+  it('reads back what a write put beside the baselines', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'diopsis-compression-'));
+    temporaries.push(dir);
+
+    // No marker yet: a set written before the marker existed reads as nothing, not as a guess.
+    assert.equal(await readBaselineCompression(dir), undefined);
+
+    await writeBaselineCompression(dir, { recompressed: false });
+    assert.deepEqual(await readBaselineCompression(dir), { recompressed: false });
+
+    await writeBaselineCompression(dir, { recompressed: true });
+    assert.deepEqual(await readBaselineCompression(dir), { recompressed: true });
+  });
+
+  it('reads a marker this tool did not write as nothing', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'diopsis-compression-'));
+    temporaries.push(dir);
+
+    await writeFile(path.join(dir, BASELINE_COMPRESSION_FILENAME), 'not json', 'utf8');
+    assert.equal(await readBaselineCompression(dir), undefined);
+
+    await writeFile(
+      path.join(dir, BASELINE_COMPRESSION_FILENAME),
+      JSON.stringify({ recompressed: 'yes' }),
+      'utf8',
+    );
+    assert.equal(await readBaselineCompression(dir), undefined);
   });
 });

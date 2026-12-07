@@ -10,7 +10,13 @@ import {
   readAcceptedA11y,
   type AcceptedAccessibility,
 } from '../accessibility.ts';
-import { recompressBaselines, writeRecompressReport } from '../compress.ts';
+import {
+  BASELINE_COMPRESSION_FILENAME,
+  readBaselineCompression,
+  recompressBaselines,
+  writeBaselineCompression,
+  writeRecompressReport,
+} from '../compress.ts';
 import { loadConfig } from '../config.ts';
 import { gitEnv, isGitRepo } from '../git.ts';
 import { needsReview, type CaptureResult, type RunSummary } from '../report/summary.ts';
@@ -239,13 +245,30 @@ export async function acceptCommand(options: AcceptOptions): Promise<number> {
     process.stdout.write('Nothing to accept — no reviewable capture produced an image.\n');
   }
 
+  let recompressed = 0;
   if (config.compress === 'auto' && written.length > 0) {
     // Recompression happens before the staging below, so what git is handed is the
     // smallest form of the same pixels rather than a second change to review.
-    writeRecompressReport(await recompressBaselines({ files: written, root: options.root }));
+    const outcome = await recompressBaselines({ files: written, root: options.root });
+    writeRecompressReport(outcome);
+    recompressed = outcome.kind === 'done' ? outcome.compressed : 0;
   }
 
-  const stagedPaths = findingsWritten ? [...written, acceptedPath] : written;
+  // Accept writes part of a set, so the compression marker beside the baselines is read as
+  // it stands and widened, never narrowed: one recompressed baseline among them already
+  // voids the byte shortcut (docs/decisions.md, D-050) for the whole set.
+  let compressionPath: string | undefined;
+  if (written.length > 0) {
+    const prior = (await readBaselineCompression(snapshotDir))?.recompressed === true;
+    await writeBaselineCompression(snapshotDir, { recompressed: prior || recompressed > 0 });
+    compressionPath = path.join(snapshotDir, BASELINE_COMPRESSION_FILENAME);
+  }
+
+  const stagedPaths = [
+    ...written,
+    ...(findingsWritten ? [acceptedPath] : []),
+    ...(compressionPath ? [compressionPath] : []),
+  ];
   if (!options.noStage && stagedPaths.length > 0) {
     const inRepo = isGitRepo(options.root);
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { explainEmptyRun, headerBlock, headerLine } from '../src/commands/run.ts';
+import { exitFromSummary, explainEmptyRun, headerBlock, headerLine } from '../src/commands/run.ts';
 import { resolveConfig } from '../src/config.ts';
 import { loosenedStoryIds, resolveMatrix, shardCaptures } from '../src/matrix.ts';
 import type { StoryEntry } from '../src/story-index.ts';
@@ -298,5 +298,37 @@ describe('headerBlock budget line', () => {
     });
     assert.match(out, /  budget    30 MB of 25 MB — over\n/);
     assert.match(out, /  budget    8 of 7 captures — over\n/);
+  });
+});
+
+describe('exitFromSummary', () => {
+  const summary = (over: Record<string, unknown>): unknown => ({
+    diopsis: 1,
+    mode: 'run',
+    changedStories: [],
+    totals: { new: 0, failed: 0 },
+    ...over,
+  });
+
+  it('fails a clean run nothing beyond Playwright itself says, and keeps a real failure', () => {
+    assert.equal(exitFromSummary(summary({}), 0), 0);
+    // A test that genuinely failed keeps Playwright's code whatever the summary counts.
+    assert.equal(exitFromSummary(summary({}), 1), 1);
+  });
+
+  it('raises the code for anything reviewable, whatever Playwright exited with', () => {
+    // The reporter's end-of-run status override is honoured only by newer Playwright; the
+    // summary is the verdict both write, so a version that ignores it cannot pass the run.
+    assert.equal(exitFromSummary(summary({ changedStories: ['a--one'] }), 0), 1);
+    assert.equal(exitFromSummary(summary({ totals: { new: 2, failed: 0 } }), 0), 1);
+    assert.equal(exitFromSummary(summary({ totals: { new: 0, failed: 1 } }), 0), 1);
+  });
+
+  it('leaves an update and an unreadable summary to Playwright', () => {
+    // An update passes by construction; its exit code is Playwright's own.
+    assert.equal(exitFromSummary(summary({ mode: 'update' }), 0), 0);
+    assert.equal(exitFromSummary(undefined, 0), 0);
+    assert.equal(exitFromSummary('not a summary', 1), 1);
+    assert.equal(exitFromSummary(null, 0), 0);
   });
 });

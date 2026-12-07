@@ -784,7 +784,9 @@ All 72 captures matched by bytes, with the verdicts unchanged.
 **Consequences:** the cache lives in the browser, which lives only as long as the run, and the
 server takes a fresh port every run, so a rebuilt Storybook is never served from a cache. A
 baseline set recompressed by `compress: 'auto'` (D-043) never matches by bytes, so those runs
-skip the byte check rather than pay for a screenshot that cannot match. A capture whose bytes
+skip the byte check rather than pay for a screenshot that cannot match; `update` and `accept`
+record beside the baselines whether the set holds recompressed bytes, and a run whose
+`compress` setting disagrees with what the set holds skips the check too, and says why. A capture whose bytes
 differ pays one screenshot more than before and is then compared as it always was; a baseline
 written by another browser build can differ in bytes for equal pixels and takes that path too.
 
@@ -805,17 +807,25 @@ one worker took 102.0 s and 118.5 CPU-seconds and started 285 processes; recorde
 in place, the same run takes 61.0 s and 58.7 CPU-seconds and starts 9. Both exit 1 with the
 same 52 unchanged and 20 changed captures, and about 8 s of the difference is D-050's.
 
-**Consequences:** a new capture, with no baseline yet, still fails its test: Playwright writes
-the missing baseline and fails the test through a path the test cannot catch, so a new capture
-still restarts its worker. The reporter's end-of-run status counts the new and failed captures
-too, not only the changed stories: a missing-snapshot failure retried to a pass — or Playwright
-changing what fails a test underneath — cannot let a run with something to review exit clean.
-An annotation the spec wrote that the reporter cannot read back fails its capture rather than
-falling back to the test's status. A capture's retakes share its timeout. A run with only unchanged
-and unstable captures exits 0, and one with anything to review exits 1. The reporter
-carries that exit code, so `run` refuses a `--reporter` passed through to Playwright, which
-would replace it; the passthrough is read as flag-and-value pairs, so a `--reporter` that is
-another flag's value is not one. A capture that matched on a later load and then failed its
+**Consequences:** a new capture, with no baseline yet, is recorded like a difference — the
+spec keys that verdict on the filesystem, not on how any Playwright version words a missing
+snapshot — so it costs no worker restart, and the reporter latches its first classification
+of it. The spec catches only the comparator's own verdict: an expect failure that compared a
+screenshot, or a baseline the spec itself found missing, is recorded; a timeout or a capture
+that never happened fails the test and is retried by Playwright as before. The reporter's
+end-of-run status counts the new and failed captures too, not only the changed stories: a
+missing-snapshot failure retried to a pass — or Playwright changing what fails a test
+underneath — cannot let a run with something to review exit clean. An annotation the spec
+wrote that the reporter cannot read back fails its capture rather than falling back to the
+test's status. A capture's retakes share its timeout, and a retake that dies records the load
+that differed before its error fails the test, so the difference survives into review instead
+of being re-decided by a retry in a fresh worker. A run with only unchanged and unstable
+captures exits 0, and one with anything to review exits 1. The reporter carries that exit
+code, and `run` reads the same verdict back from the summary the reporter wrote, so a
+Playwright version that ignores the reporter's returned status still cannot pass a reviewable
+run; this is why `run` refuses a `--reporter` passed through to Playwright, which would
+replace the reporter. The passthrough is read as flag-and-value pairs, so a `--reporter` that
+is another flag's value is not one. A capture that matched on a later load and then failed its
 accessibility audit keeps no run image, since the images on disk are an earlier load's.
 
 ## D-052 — Workers come from what the process may use

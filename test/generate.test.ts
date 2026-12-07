@@ -471,6 +471,49 @@ describe('generateProject comparison', () => {
     assert.equal((await planOf(resolveConfig({ compress: 'auto' }))).plan.compareBytes, false);
   });
 
+  it('lets a run override the byte comparison a config would ask for', async () => {
+    // A run that found the baseline set recompressed passes false whatever compress says,
+    // so a screenshot whose bytes can never match is not paid for capture after capture.
+    const root = await scratch();
+    const config = resolveConfig();
+    const { captures } = resolveMatrix(stories, config, 'linux-x64');
+    const project = await generateProject({
+      root,
+      config,
+      captures,
+      baseUrl: 'http://x',
+      compareBytes: false,
+    });
+    const plan = JSON.parse(await readFile(project.planPath, 'utf8')) as { compareBytes: boolean };
+    assert.equal(plan.compareBytes, false);
+  });
+
+  it('records only the comparator’s own verdict, and throws anything else', async () => {
+    const { spec } = await planOf();
+    // An expect failure carries its result; one that compared a screenshot leaves the actual
+    // beside it, and a baseline the spec found missing is decided by the filesystem. A
+    // timeout or a capture that never happened is rethrown, not recorded as a difference.
+    assert.match(spec, /error\.matcherResult/);
+    assert.match(spec, /attachment\.path\.endsWith\('-actual\.png'\)/);
+    assert.match(
+      spec,
+      /verdict\?\.name === 'toHaveScreenshot' && \(compared \|\| baseline === 'missing'\)/,
+    );
+  });
+
+  it('records the load that differed before a retake’s error fails the test', async () => {
+    const { spec } = await planOf();
+    // A retake that dies mid-load must not discard the first load's difference: the record
+    // is written in a catch around the retake loop, and the reporter reads a record from a
+    // failed result too, so the difference is not re-decided by a retry in a fresh worker.
+    assert.match(
+      spec,
+      /catch \(error\) \{\n\s+\/\/ A retake that dies[\s\S]*?type: 'diopsis-compare',\s*\n\s*description: JSON\.stringify\(\{ differences, matched: false \}\),\s*\n\s*\}\);\s*\n\s*throw error;/,
+    );
+    // The retake's time is still counted when it dies, not only when it returns.
+    assert.match(spec, /matched = await shoot[\s\S]*?\} finally \{\s*\n\s*timing\.retake/);
+  });
+
   it('records a difference instead of failing the test, and retakes in the same page', async () => {
     const { spec } = await planOf();
     // The comparator's failure is caught, recorded and followed by a fresh load; a test that

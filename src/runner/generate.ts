@@ -28,7 +28,8 @@ export interface RunPlan {
   /**
    * Whether a screenshot whose bytes equal its baseline's is taken as unchanged without the
    * pixel comparison. Off when baselines are recompressed: equal pixels, unequal bytes, and
-   * every capture would pay for a screenshot that can never match.
+   * every capture would pay for a screenshot that can never match — including a set written
+   * under a `compress` setting the config no longer names (docs/decisions.md, D-050).
    */
   compareBytes: boolean;
   /**
@@ -82,6 +83,13 @@ export interface GenerateOptions {
    * own setting is written as it stands, and an unset one is left to Playwright.
    */
   workers?: number;
+  /**
+   * Whether a screenshot whose bytes equal its baseline's decides the capture without the
+   * pixel comparison. Without it the config's own `compress` setting decides: on unless
+   * baselines are recompressed. A run that found the baseline set on disk recompressed
+   * passes `false` here whatever the config says (docs/decisions.md, D-050).
+   */
+  compareBytes?: boolean;
 }
 
 export interface GeneratedProject {
@@ -147,7 +155,7 @@ export async function generateProject(options: GenerateOptions): Promise<Generat
     fullPage: config.fullPage,
     mode: options.mode ?? 'run',
     retakes: retries,
-    compareBytes: config.compress !== 'auto',
+    compareBytes: options.compareBytes ?? (config.compress !== 'auto'),
     // An update writes baselines and passes by construction; failing it on findings there
     // would be a `'fail'` run nobody can accept anything from.
     accessibility:
@@ -275,7 +283,7 @@ const it = test.extend({
  * screenshot taken and judged. Resolves true when it matched, or with the comparator's own
  * message when it did not; anything that is not a comparison verdict is thrown.
  */
-async function shoot(page, capture, compare, baselineBytes, timing) {
+async function shoot(page, capture, compare, baselineBytes, baseline, timing) {
   // The interaction state is held for the shutter — a pressed element stays pressed
   // through the comparison — and released however the shot ends: this page is reused for
   // the next load, which must not inherit a held mouse button. Focus and hover need no
@@ -328,7 +336,19 @@ async function shoot(page, capture, compare, baselineBytes, timing) {
       // A page that closed under the comparator crashed; that is not a verdict on pixels. An
       // update records nothing: its comparison writes the baseline, so one that throws failed.
       if (page.isClosed() || plan.mode === 'update') throw error;
-      return error instanceof Error ? error.message : String(error);
+      // Only the comparator's own verdict is a difference (docs/decisions.md, D-051): an
+      // expect failure carries its result, and one that compared a screenshot leaves the
+      // actual beside it; a missing baseline is decided by the filesystem, not by how any
+      // version words the error. Anything else — a timeout, a capture that never happened —
+      // is thrown, fails the test and is retried by Playwright as before.
+      const verdict = error && typeof error === 'object' ? error.matcherResult : undefined;
+      const compared = (verdict?.attachments ?? []).some(
+        (attachment) => typeof attachment?.path === 'string' && attachment.path.endsWith('-actual.png'),
+      );
+      if (verdict?.name === 'toHaveScreenshot' && (compared || baseline === 'missing')) {
+        return error instanceof Error ? error.message : String(error);
+      }
+      throw error;
     } finally {
       timing.compare += Math.round(performance.now() - comparing);
     }
@@ -368,15 +388,31 @@ for (const capture of plan.captures) {
       // a fresh load could only match what the first one may just have written. The retakes
       // share the capture's timeout.
       const differences = [];
-      let matched = await shoot(page, capture, compare, baselineBytes, timing);
-      while (matched !== true) {
-        differences.push(matched);
-        if (baseline === 'missing' || differences.length > plan.retakes) break;
-        const retaking = performance.now();
-        await openStory(page, url, plan.stabilize);
-        // A retake's phases are counted whole, under retake, not mixed into the first load's.
-        matched = await shoot(page, capture, compare, baselineBytes, { shot: 0, compare: 0 });
-        timing.retake = (timing.retake ?? 0) + Math.round(performance.now() - retaking);
+      let matched = await shoot(page, capture, compare, baselineBytes, baseline, timing);
+      try {
+        while (matched !== true) {
+          differences.push(matched);
+          if (baseline === 'missing' || differences.length > plan.retakes) break;
+          const retaking = performance.now();
+          try {
+            await openStory(page, url, plan.stabilize);
+            // A retake's phases are counted whole, under retake, not mixed into the first load's.
+            matched = await shoot(page, capture, compare, baselineBytes, baseline, { shot: 0, compare: 0 });
+          } finally {
+            timing.retake = (timing.retake ?? 0) + Math.round(performance.now() - retaking);
+          }
+        }
+      } catch (error) {
+        // A retake that dies mid-load has no verdict of its own, but the load that differed
+        // is still what this capture did: the record is written before the error fails the
+        // test, because the reporter reads a record from a failed result too — without it,
+        // the difference would be discarded and re-decided by a retry in a fresh worker
+        // (docs/decisions.md, D-051).
+        test.info().annotations.push({
+          type: 'diopsis-compare',
+          description: JSON.stringify({ differences, matched: false }),
+        });
+        throw error;
       }
       if (differences.length > 0) {
         test.info().annotations.push({

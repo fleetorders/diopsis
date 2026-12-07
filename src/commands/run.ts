@@ -1,11 +1,16 @@
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { consideredFiles, readPreviewStats, resolveAffected } from '../affected.ts';
 import { baselineWeight } from '../baselines.ts';
 import { resolveAxePath } from '../accessibility.ts';
-import { recompressBaselines, writeRecompressReport } from '../compress.ts';
+import {
+  readBaselineCompression,
+  recompressBaselines,
+  writeBaselineCompression,
+  writeRecompressReport,
+} from '../compress.ts';
 import { formatBytes, loadConfig, parseSize, type DiopsisConfig } from '../config.ts';
 import { gitLines, gitPrefix, isGitRepo, refExists } from '../git.ts';
 import {
@@ -43,6 +48,40 @@ export interface RunOptions {
   keep?: boolean;
   /** Playwright pass-through arguments. */
   passthrough?: string[];
+}
+
+/**
+ * The run's exit code, decided from the summary the reporter wrote and not only from
+ * Playwright's own status: a run with anything to review fails (docs/decisions.md, D-051),
+ * and the reporter's end-of-run override of the status is honoured only by newer Playwright
+ * versions — the summary is the verdict both of them write. A summary that cannot be read
+ * leaves Playwright's exit code to stand: the reporter failed to finish at all, and that
+ * failure is Playwright's to report. The code is only ever raised, never lowered: a test
+ * that genuinely failed still fails the run whatever the summary counts.
+ */
+export function exitFromSummary(summary: unknown, playwrightExit: number): number {
+  if (summary === null || typeof summary !== 'object') return playwrightExit;
+  const { mode, changedStories, totals } = summary as {
+    mode?: unknown;
+    changedStories?: unknown;
+    totals?: { new?: unknown; failed?: unknown };
+  };
+  if (mode !== 'run') return playwrightExit;
+  const reviewable =
+    (Array.isArray(changedStories) && changedStories.length > 0) ||
+    (totals !== null && typeof totals === 'object' &&
+      ((typeof totals.new === 'number' && totals.new > 0) ||
+        (typeof totals.failed === 'number' && totals.failed > 0)));
+  return reviewable ? 1 : playwrightExit;
+}
+
+/** A summary.json as the reporter wrote it, or undefined when there is nothing readable. */
+async function readRunSummary(outputDir: string): Promise<unknown> {
+  try {
+    return JSON.parse(await readFile(path.join(outputDir, 'summary.json'), 'utf8')) as unknown;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -418,6 +457,22 @@ export async function runCommand(options: RunOptions): Promise<number> {
     }
   }
 
+  // The byte shortcut (docs/decisions.md, D-050) is only sound against bytes the browser's
+  // own encoder wrote: a set recompressed under compress "auto" (docs/decisions.md, D-043)
+  // can never byte-match a fresh screenshot, so every capture would pay for one that cannot
+  // decide it. The marker the last update or accept wrote beside the baselines says which
+  // kind of bytes the set is.
+  const snapshotDirAbs = path.resolve(options.root, config.snapshotDir);
+  const baselineCompression = await readBaselineCompression(snapshotDirAbs);
+  const compareBytes = config.compress !== 'auto' && baselineCompression?.recompressed !== true;
+  if (config.compress !== 'auto' && baselineCompression?.recompressed === true) {
+    process.stderr.write(
+      `warning: compress is "off" but the baselines in ${config.snapshotDir} were written ` +
+        'recompressed — their bytes can never equal a screenshot\'s, so captures compare ' +
+        'pixels only. Re-run diopsis update to rewrite them, or set compress to "auto".\n',
+    );
+  }
+
   const stories = await readStoryIndex(storybookDir);
   const matrix = resolveMatrix(stories, config);
 
@@ -650,6 +705,7 @@ export async function runCommand(options: RunOptions): Promise<number> {
       baseUrl: server.url,
       outputDir,
       workers: workerChoice.workers,
+      compareBytes,
       reporterPath: path.join(distRoot(), 'reporter.js'),
       ...(axePath ? { axePath } : {}),
       // The retries the reporter sees are the retries the generated project runs with, so
@@ -659,7 +715,7 @@ export async function runCommand(options: RunOptions): Promise<number> {
         planPath: path.join(projectDir(options.root), 'plan.json'),
         outputDir,
         snapshotDir: config.snapshotDir,
-        snapshotDirAbs: path.resolve(options.root, config.snapshotDir),
+        snapshotDirAbs,
         mode,
         ...(options.shard
           ? { shard: options.shard, acceptFrom: displayPath(options.root, outputDir) }
@@ -676,19 +732,29 @@ export async function runCommand(options: RunOptions): Promise<number> {
     const args = [...(options.passthrough ?? [])];
     if (options.update) args.push('--update-snapshots=all');
 
-    const exit = await runPlaywright({ root: options.root, configPath: project.configPath, args });
+    const playwrightExit = await runPlaywright({ root: options.root, configPath: project.configPath, args });
 
-    // Update is the one mode that writes baselines, so it is the one that recompresses
-    // them: every capture planned above wrote its baseline, and only those files are
-    // touched. A capture that failed to write is simply not there to recompress.
-    if (options.update && config.compress === 'auto') {
-      const written = planned
-        .map((capture) => path.join(path.resolve(options.root, config.snapshotDir), capture.snapshotPath))
-        .filter((file) => existsSync(file));
-      writeRecompressReport(await recompressBaselines({ files: written, root: options.root }));
+    // Update is the one mode that writes baselines, so it is the one that recompresses them
+    // and rewrites the compression marker: only the files the captures planned above wrote
+    // are touched — a capture that failed to write is simply not there to recompress. A
+    // --grep or --shard update rewrites part of the set, so what the marker said about the
+    // rest still stands; a whole-matrix update replaces it.
+    if (options.update) {
+      let recompressed = 0;
+      if (config.compress === 'auto') {
+        const written = planned
+          .map((capture) => path.join(snapshotDirAbs, capture.snapshotPath))
+          .filter((file) => existsSync(file));
+        const outcome = await recompressBaselines({ files: written, root: options.root });
+        writeRecompressReport(outcome);
+        recompressed = outcome.kind === 'done' ? outcome.compressed : 0;
+      }
+      const wholeMatrix = options.grep === undefined && options.shard === undefined;
+      const prior = wholeMatrix ? false : baselineCompression?.recompressed === true;
+      await writeBaselineCompression(snapshotDirAbs, { recompressed: prior || recompressed > 0 });
     }
 
-    return exit;
+    return exitFromSummary(await readRunSummary(outputDir), playwrightExit);
   } finally {
     await server.close();
     if (project && !options.keep) await project.cleanup();
