@@ -479,7 +479,7 @@ if command -v etymd >/dev/null 2>&1; then
               echo "✗ etymd audit: $file would be written through a symlinked path ($probe) — refusing the push rather than writing outside the materialised tree" >&2
               exit 1
             fi
-            case $probe in (.|'') break ;; esac
+            [ "$probe" = . ] && break
             case $probe in (*/*) probe=${probe%/*} ;; (*) probe=. ;; esac
           done
           mkdir -p -- "$wt/$dir" || exit 1
