@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path, { dirname } from 'node:path';
 
@@ -212,6 +212,78 @@ function notRunCapture(planned: PlannedCapture): CaptureResult {
  * lets Diopsis delegate the runner and still own the part that is differentiated
  * (docs/decisions.md, D-045).
  */
+/** Whether `target` is `root` itself or below it, both already resolved to real paths. */
+function inside(root: string, target: string): boolean {
+  const relative = path.relative(root, target);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+/**
+ * Create `dir` under `root`, one step at a time, refusing the moment an existing step is
+ * not a real directory: `mkdir -p` through a symlinked step would go on creating below the
+ * link, outside the tree the run owns. Returns whether `dir` exists as a real directory
+ * inside `root`.
+ */
+function ensureDirInside(root: string, dir: string): boolean {
+  const relative = path.relative(root, dir);
+  if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) return false;
+  let current = root;
+  for (const step of relative.split(path.sep)) {
+    current = path.join(current, step);
+    let stat;
+    try {
+      stat = lstatSync(current);
+    } catch {
+      // Not there yet: ours to create.
+    }
+    if (stat) {
+      if (!stat.isDirectory()) return false;
+    } else {
+      try {
+        mkdirSync(current);
+      } catch {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Copy a baseline into the shard it travels with, verifying both ends resolve where they
+ * claim before any bytes move. `copyFileSync` follows symlinks: a baseline planted as a
+ * link out of the snapshot directory would carry bytes the run never wrote into the shard —
+ * where the merge's containment check, seeing them already inside, would vouch for them —
+ * and a `baselines/` step in the output directory replaced by a link would write them
+ * somewhere the review never named. A copy that cannot be verified is refused: the shard
+ * keeps no before-image rather than one it cannot vouch for, and the report says so where
+ * the image would be.
+ */
+function copyShardBaseline(
+  baseline: string,
+  destination: string,
+  snapshotRoot: string,
+  outputRoot: string,
+): boolean {
+  try {
+    if (!inside(realpathSync(snapshotRoot), realpathSync(baseline))) return false;
+    if (!ensureDirInside(outputRoot, dirname(destination))) return false;
+    // The final path may not be a link either: an existing symlink would have the copy
+    // written through it. Anything else there is a previous copy this run owns and replaces.
+    let existing;
+    try {
+      existing = lstatSync(destination);
+    } catch {
+      // Absent: the copy's to make.
+    }
+    if (existing?.isSymbolicLink()) return false;
+    copyFileSync(baseline, destination);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export default class DiopsisReporter implements Reporter {
   private readonly options: DiopsisReporterOptions;
   private readonly results = new Map<string, CaptureResult>();
@@ -268,9 +340,9 @@ export default class DiopsisReporter implements Reporter {
       if (existsSync(baseline)) {
         if (this.options.shard) {
           const copy = path.join(this.options.outputDir, 'baselines', snapshotPath);
-          mkdirSync(dirname(copy), { recursive: true });
-          copyFileSync(baseline, copy);
-          artifacts.expected = displayPath(this.options.outputDir, copy);
+          if (copyShardBaseline(baseline, copy, this.options.snapshotDirAbs, this.options.outputDir)) {
+            artifacts.expected = displayPath(this.options.outputDir, copy);
+          }
         } else {
           artifacts.expected = displayPath(this.options.outputDir, baseline);
         }
@@ -280,6 +352,12 @@ export default class DiopsisReporter implements Reporter {
   }
 
   async onBegin(_config: FullConfig): Promise<void> {
+    // A shard's `baselines/` is rebuilt by the run that owns it: an earlier run of the same
+    // shard — one narrowed to fewer stories — would otherwise leave its copies behind, and
+    // uploading the shard would ship screenshots the run never took.
+    if (this.options.shard) {
+      rmSync(path.join(this.options.outputDir, 'baselines'), { recursive: true, force: true });
+    }
     this.plan = JSON.parse(await readFile(this.options.planPath, 'utf8')) as RunPlan;
     // Built once here: re-indexing per test was the reporter's own quadratic on large suites.
     this.planByTitle = indexPlanByTitle(this.plan.captures);

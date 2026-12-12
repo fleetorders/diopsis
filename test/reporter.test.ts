@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
@@ -320,6 +320,99 @@ describe('DiopsisReporter', () => {
       await readFile(path.join(outputDir, capture?.artifacts.expected ?? ''), 'utf8'),
       'baseline',
     );
+  });
+
+  it('refuses a baseline that is a symlink out of the snapshot directory', async () => {
+    // `copyFileSync` follows symlinks: a baseline planted as a link out of the snapshot
+    // directory would carry bytes the run never wrote into the shard, where the merge's
+    // containment check — seeing them already inside — would vouch for them. The copy is
+    // refused and the shard keeps no before-image rather than one it cannot vouch for.
+    const { reporter, outputDir } = await setup(stories, 0, { shard: { index: 1, total: 2 } });
+    const snapshotDirAbs = path.resolve(outputDir, '..', '__screenshots__');
+    const baseline = path.join(snapshotDirAbs, 'a--one', '320w-linux-x64.png');
+    await mkdir(path.dirname(baseline), { recursive: true });
+    const outside = path.resolve(outputDir, '..', 'outside-secret.png');
+    await writeFile(outside, 'outside bytes');
+    await symlink(outside, baseline);
+
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        result({
+          annotations: [{ type: 'diopsis-baseline', description: 'present' }],
+        }),
+      );
+      await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+
+    const summary = await summaryAt(outputDir);
+    const capture = summary.captures.find((c) => c.storyId === 'a--one' && c.width === 320);
+    assert.equal(capture?.artifacts.expected, undefined);
+    // What the link named is untouched: no bytes moved.
+    assert.equal(await readFile(outside, 'utf8'), 'outside bytes');
+  });
+
+  it('refuses to write a shard baseline through a symlinked baselines directory', async () => {
+    // The copy's destination is verified like its source: a `baselines/` replaced by a
+    // link to elsewhere would have the shard's own before-images written through it,
+    // outside the output directory the run owns.
+    const { reporter, outputDir } = await setup(stories, 0, { shard: { index: 1, total: 2 } });
+    const snapshotDirAbs = path.resolve(outputDir, '..', '__screenshots__');
+    const baseline = path.join(snapshotDirAbs, 'a--one', '320w-linux-x64.png');
+    await mkdir(path.dirname(baseline), { recursive: true });
+    await writeFile(baseline, 'baseline');
+    const escape = path.resolve(outputDir, '..', 'escape');
+    await mkdir(escape);
+    await symlink(escape, path.join(outputDir, 'baselines'));
+
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        result({
+          annotations: [{ type: 'diopsis-baseline', description: 'present' }],
+        }),
+      );
+      await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+
+    const summary = await summaryAt(outputDir);
+    const capture = summary.captures.find((c) => c.storyId === 'a--one' && c.width === 320);
+    assert.equal(capture?.artifacts.expected, undefined);
+    const written = await readdir(escape);
+    assert.deepEqual(written, []);
+  });
+
+  it('rebuilds a shard\'s baselines directory rather than adding to the previous run\'s', async () => {
+    // An earlier run of the same shard — one narrowed to fewer stories — left its copies
+    // under `baselines/`; a rerun that did not clear them would ship the excluded
+    // stories' screenshots along with the shard.
+    const { reporter, outputDir } = await setup(stories, 0, { shard: { index: 1, total: 2 } });
+    const stale = path.join(outputDir, 'baselines', 'b--two', '320w-linux-x64.png');
+    await mkdir(path.dirname(stale), { recursive: true });
+    await writeFile(stale, 'previous run');
+
+    await withCapturedStdout(async () => {
+      await reporter.onBegin({} as FullConfig);
+    });
+    await assert.rejects(() => readFile(stale));
+
+    // The run's own copy still lands where the shard expects it.
+    const snapshotDirAbs = path.resolve(outputDir, '..', '__screenshots__');
+    const baseline = path.join(snapshotDirAbs, 'a--one', '320w-linux-x64.png');
+    await mkdir(path.dirname(baseline), { recursive: true });
+    await writeFile(baseline, 'baseline');
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        result({
+          annotations: [{ type: 'diopsis-baseline', description: 'present' }],
+        }),
+      );
+      await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+    const summary = await summaryAt(outputDir);
+    const capture = summary.captures.find((c) => c.storyId === 'a--one' && c.width === 320);
+    assert.equal(capture?.artifacts.expected, 'baselines/a--one/320w-linux-x64.png');
   });
 });
 

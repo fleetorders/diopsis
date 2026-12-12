@@ -569,9 +569,12 @@ one verdict, and never half a story in each of two places.
 
 **Consequences:** a shard alone is not a verdict on the change; the merge is. Shard directories
 are separate so that downloading every job's artifact into one place cannot overwrite anything.
-A shard run copies each capture's baseline under `baselines/` inside its own directory, so the
-shard is whole wherever it lands and `merge` can hold every artifact — named and resolved — to
-the shard that recorded it.
+A shard run copies each capture's baseline under `baselines/` inside its own directory — each
+run rebuilding the directory, and each copy verified to resolve inside it on both ends — so
+the shard is whole wherever it lands and `merge` can hold every artifact — named and
+resolved — to the shard that recorded it. A before-image named outside its shard, the way
+runs before this behaviour wrote one, is left out with a warning rather than refusing the
+shard.
 
 ## D-040 — The report embeds each image once, and references the rest
 
@@ -767,15 +770,20 @@ reports three findings as text in `summary.json` (`captures[].layout.findings`,
 sharing at least 25% of the smaller's area; media pairs excluded), text cut off by its
 container (a box hiding overflow while its text or controls reach more than 4 px past its
 edge, unless ellipsis or line clamping says the truncation is the design), and sideways
-scrolling (the page scrolls because an element reaches past the edge it scrolls towards —
-the right edge, or the left one in a right-to-left page — its box or its words, whichever
-runs further). Text is
+scrolling (the page scrolls because something reaches past the edge it scrolls towards —
+the right edge, or the left one in a right-to-left page — the element's box or its words,
+whichever runs further; when nothing measured reaches there, a pseudo-element say, the
+scroll itself is the finding, with no element named). Text is
 judged by its line boxes, not its block, so a paragraph wrapping round a float or a
-heading whose row a button shares is not a collision. Every shape is first cut to the boxes
-around it that hide or scroll their overflow, so a card's cropped image, a label past its
-ellipsis or a carousel's out-of-view slide neither collides nor reaches past the edge; a
-box that scrolls its overflow trims shapes the same way, but what it holds stays reachable,
-so it never reports cut-off text. A
+heading whose row a button shares is not a collision; an inline element that wraps is
+judged by its line fragments, not the hull of them; and the text of a `display: contents`
+element, or of a slot's assigned content, is measured under the ancestry it renders under.
+Every shape is first cut to the boxes around it that hide or scroll their overflow — along
+its containing-block chain, the only path overflow travels, so a positioned element is not
+clipped against a wrapper it merely sits inside — so a card's cropped image, a label past
+its ellipsis or a carousel's out-of-view slide neither collides nor reaches past the edge;
+a box that scrolls its overflow trims shapes the same way, but what it holds stays
+reachable, so it never reports cut-off text. A
 visually hidden subtree (a box 1 px or less on an axis it clips, or a legacy `clip`
 rectangle) is not measured at all, because screen-reader-only text is hidden from sight on
 purpose, and neither is a fully transparent one, since opacity — unlike `visibility` —
@@ -789,7 +797,8 @@ capture widths — breakpoints, say — as layout-only captures that navigate an
 compare, so no baseline is ever written for them; their snapshot path is the placeholder
 mode `diopsis-layout`, which the path parser reads and no run writes. A screenshot is
 taken only of a flagged capture, masked exactly like the compared capture so a region the
-project configured Diopsis to hide never reaches the review's artifacts, attached as
+project configured Diopsis to hide never reaches the review's artifacts — nor, for an
+element inside one, is its selector ever named in a finding — attached as
 `layout-shot.png` and carried as `artifacts.shot` — deliberately not `actual`, so `accept`
 can never offer it as a baseline. Findings are counted before the display list is capped,
 and a capped candidate list or a walk that stopped at its element limit is carried in the

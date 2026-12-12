@@ -29,6 +29,20 @@
   wherever they were downloaded; `merge` also refuses an artifact reached through a symlink
   leading outside its shard. The pushed-commit audit refuses tracked names that collide
   case-insensitively, rather than writing one through the other.
+- The layout audit judges what actually paints: a positioned element is cut only by the
+  boxes on its containing-block chain (so a popover escapes an `overflow: hidden` wrapper it
+  was wrongly clipped against), a wrapped inline control is judged per line instead of by
+  its bounding hull, the text of a `display: contents` element and of a slot's assigned
+  content is measured under the ancestry it renders under, and a sideways scroll is
+  reported even when no measured element reaches past the edge. Left- and top-edge clipping
+  is derived from the walk itself, so it has no separate scan to fall behind, and an element
+  inside a masked region is never named by its selector in a finding.
+- A shard's baselines are copied only when both ends resolve inside their directories, and a
+  rerun of the same shard rebuilds them rather than shipping the earlier run's screenshots;
+  shards from before baselines travelled inside them now merge, with their before-image left
+  out and a warning, instead of being refused whole. The pushed-commit audit verifies every
+  materialised path's bytes against the tip it audits and refuses to write through a
+  symlinked path component, under whatever spelling the filesystem folds.
 
 ## 0.3.1
 

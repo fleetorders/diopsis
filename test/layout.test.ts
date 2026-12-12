@@ -191,6 +191,66 @@ describe('analyzeLayout — overlaps', () => {
     });
     assert.deepEqual(findingsOf([frame, ordinary, visible], page()), []);
   });
+
+  it('clips a positioned element only along its containing-block chain, not its DOM chain', () => {
+    // An absolutely positioned popover in a static wrapper escapes an overflow-hidden frame
+    // around them both — the frame does not place it, so it shows past the frame's edge, and
+    // what it covers there is a finding. The walk records the two chains apart: DOM
+    // ancestry still says the popover is inside the frame, while the clip chain — the only
+    // one overflow travels — starts above it.
+    const frame = element('div.frame', { x: 0, y: 0, width: 200, height: 60 }, {
+      kind: 'container',
+      crop: { x: true, y: true },
+    });
+    const popover = element('div.popover', { x: 240, y: 0, width: 40, height: 20 }, {
+      kind: 'control',
+      ancestors: [0],
+      clippers: [],
+    });
+    const visible = element('button.visible', { x: 240, y: 0, width: 40, height: 20 }, {
+      kind: 'control',
+    });
+    assert.equal(findingsOf([frame, popover, visible], page()).length, 1);
+    // Placed by the frame instead — the frame in its clip chain — the crop takes it out of
+    // view and nothing is reported.
+    const placed = { ...popover, clippers: [0] };
+    assert.deepEqual(findingsOf([frame, placed, visible], page()), []);
+  });
+
+  it('judges a wrapped inline control by its line fragments, not its bounding hull', () => {
+    // A link that wraps onto a second line: its bounding rectangle spans both lines from the
+    // second line's start, across the space left of its first line — where a sibling sits
+    // without anything overlapping. Judged by its fragments, one per line, the sibling is
+    // clear of it.
+    const sibling = element('span.lead', { x: 0, y: 0, width: 100, height: 20 });
+    const wrapped = element('a.more', { x: 0, y: 0, width: 300, height: 40 }, {
+      kind: 'control',
+      fragments: [
+        { x: 180, y: 0, width: 120, height: 20 },
+        { x: 0, y: 20, width: 200, height: 20 },
+      ],
+    });
+    assert.deepEqual(findingsOf([sibling, wrapped], page()), []);
+    // The same link judged by its hull — a measurement without fragments — reads the space
+    // between its lines as its own, and the sibling as covered.
+    const hulled = { ...wrapped, fragments: undefined };
+    assert.equal(findingsOf([sibling, hulled], page()).length, 1);
+  });
+
+  it('never carries a masked element\'s identifier out of the review', () => {
+    // The mask exists to keep a region's contents out of the review; a finding that names
+    // the masked element by its selector would carry the identifier past the screenshot it
+    // was masked from. The finding stands — the overlap is real — but names nothing.
+    const masked = element('span.customer', { x: 0, y: 0, width: 200, height: 30 }, {
+      masked: true,
+      text: [{ x: 0, y: 0, width: 180, height: 24 }],
+    });
+    const banner = element('img.badge', { x: 0, y: 0, width: 120, height: 40 }, { kind: 'media' });
+    const [finding] = findingsOf([masked, banner], page());
+    assert.equal(finding?.kind, 'overlap');
+    assert.equal(finding && finding.kind === 'overlap' ? finding.covered.selector : undefined, '[masked]');
+    assert.equal(finding && finding.kind === 'overlap' ? finding.covering.selector : undefined, 'img.badge');
+  });
 });
 
 describe('analyzeLayout — text clips', () => {
@@ -330,7 +390,7 @@ describe('analyzeLayout — horizontal overflow', () => {
     assert.equal(finding?.kind, 'horizontal-overflow');
     assert.deepEqual(
       finding && finding.kind === 'horizontal-overflow'
-        ? { selector: finding.element.selector, beyond: finding.beyond }
+        ? { selector: finding.element?.selector, beyond: finding.beyond }
         : undefined,
       { selector: 'img.hero', beyond: 250 },
     );
@@ -348,7 +408,7 @@ describe('analyzeLayout — horizontal overflow', () => {
     const [finding] = findingsOf([strip, slide, row], page({ viewportWidth: 600, scrollWidth: 650 }));
     assert.deepEqual(
       finding && finding.kind === 'horizontal-overflow'
-        ? { selector: finding.element.selector, beyond: finding.beyond }
+        ? { selector: finding.element?.selector, beyond: finding.beyond }
         : undefined,
       { selector: 'p.row', beyond: 50 },
     );
@@ -363,7 +423,7 @@ describe('analyzeLayout — horizontal overflow', () => {
     const [finding] = findingsOf([paragraph], page({ viewportWidth: 320, scrollWidth: 1040 }));
     assert.deepEqual(
       finding && finding.kind === 'horizontal-overflow'
-        ? { selector: finding.element.selector, beyond: finding.beyond }
+        ? { selector: finding.element?.selector, beyond: finding.beyond }
         : undefined,
       { selector: 'p.body', beyond: 720 },
     );
@@ -375,7 +435,7 @@ describe('analyzeLayout — horizontal overflow', () => {
     const [finding] = findingsOf([row], page({ viewportWidth: 320, scrollWidth: 520, direction: 'rtl' }));
     assert.deepEqual(
       finding && finding.kind === 'horizontal-overflow'
-        ? { selector: finding.element.selector, beyond: finding.beyond }
+        ? { selector: finding.element?.selector, beyond: finding.beyond }
         : undefined,
       { selector: 'p.row', beyond: 200 },
     );
@@ -383,9 +443,13 @@ describe('analyzeLayout — horizontal overflow', () => {
 
   it('does not name leftward content on a left-to-right page', () => {
     // Off-screen to the left is unreachable on a page that scrolls right; it is nobody's
-    // culprit, whatever the scroll width.
+    // culprit, whatever the scroll width. The scroll itself is still a fact: the finding
+    // that reports it names the page, never the leftward element.
     const stray = element('span.stray', { x: -200, y: 0, width: 100, height: 20 });
-    assert.deepEqual(findingsOf([stray], page({ viewportWidth: 320, scrollWidth: 520 })), []);
+    const findings = findingsOf([stray], page({ viewportWidth: 320, scrollWidth: 520 }));
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0]?.kind, 'horizontal-overflow');
+    assert.equal(findings[0] && findings[0].kind === 'horizontal-overflow' ? findings[0].element : undefined, undefined);
   });
 
   it('stays silent on a page that does not scroll sideways', () => {
@@ -393,11 +457,18 @@ describe('analyzeLayout — horizontal overflow', () => {
     assert.deepEqual(findingsOf([wide], page({ viewportWidth: 400, scrollWidth: 400 })), []);
   });
 
-  it('reports nothing when no collected element reaches past the edge', () => {
-    // A scroll with nothing to point at — a walk that hit its limit, say — points at nothing
-    // rather than at an element that sits inside the viewport.
+  it('reports the page\'s own reach when no collected element reaches past the edge', () => {
+    // A pseudo-element, or a walk that stopped at its limit: nothing measured reaches past
+    // the edge, and the page scrolls all the same — silence would read a sideways page as
+    // a sound one, so the finding names the scroll itself.
     const inside = element('p.body', { x: 0, y: 0, width: 100, height: 20 });
-    assert.deepEqual(findingsOf([inside], page({ viewportWidth: 320, scrollWidth: 500 })), []);
+    const [finding] = findingsOf([inside], page({ viewportWidth: 320, scrollWidth: 500 }));
+    assert.deepEqual(
+      finding && finding.kind === 'horizontal-overflow'
+        ? { element: finding.element, beyond: finding.beyond }
+        : undefined,
+      { element: undefined, beyond: 180 },
+    );
   });
 });
 

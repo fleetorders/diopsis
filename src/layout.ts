@@ -43,12 +43,28 @@ export interface MeasuredElement extends LayoutElementRef {
    */
   ancestors: number[];
   /**
+   * Indices of the collected ancestors that can actually cut this element off: its
+   * containing-block chain, not its DOM chain — an absolutely positioned element escapes
+   * the overflow of every ancestor that does not place it. Absent when the walk's
+   * measurements predate the distinction, where the DOM chain stands in: for an ordinarily
+   * placed element the two are the same.
+   */
+  clippers?: number[];
+  /**
    * Where the element's own text sits: one box per line fragment of its text nodes, in the
    * same coordinates as `box`. A text element is judged by these rather than by its block,
    * so a paragraph wrapping round a float is not "under" the float. Present when the
    * element has text of its own.
    */
   text?: Box[];
+  /**
+   * The boxes an inline-level element occupies, one per line it spans. Its bounding
+   * rectangle is the hull of them all and reaches across the space between its lines —
+   * where a sibling's content sits without anything overlapping — so an element that
+   * renders inline is judged by these instead. Present when the element spans lines
+   * inline; a block-level element's one box needs no separate list.
+   */
+  fragments?: Box[];
   /**
    * How much of the element's own content its box hides, per axis, in CSS pixels, with
    * whether the hiding is a deliberate truncation style (ellipsis on the axis,
@@ -71,6 +87,8 @@ export interface MeasuredElement extends LayoutElementRef {
   fixed?: true;
   /** The element, or an ancestor of it, carries `data-diopsis-overlap`. */
   intended?: true;
+  /** The element renders inside a region the run masks: its identifiers never reach a finding. */
+  masked?: true;
 }
 
 /** The page-level numbers the overflow finding is judged against. */
@@ -108,8 +126,14 @@ export interface TextClipFinding {
 /** The page scrolls sideways; this element reaches furthest past the edge it scrolls towards. */
 export interface HorizontalOverflowFinding {
   kind: 'horizontal-overflow';
-  element: LayoutElementRef;
-  /** Pixels the element reaches past the edge the page scrolls towards — right, or left in RTL. */
+  /**
+   * The element reaching furthest past the edge the page scrolls towards. Absent when no
+   * measured element reaches there — a pseudo-element, or a walk that stopped at its limit —
+   * because the page still scrolls, and a finding that says by how much beats silence about
+   * a sideways page.
+   */
+  element?: LayoutElementRef;
+  /** Pixels past the edge the page scrolls towards — the element's reach, or the scroll's own. */
   beyond: number;
 }
 
@@ -163,7 +187,10 @@ function area(box: Box): number {
 }
 
 function refOf(element: MeasuredElement): LayoutElementRef {
-  return { selector: element.selector, kind: element.kind, box: element.box };
+  // A masked subtree's identifiers do not travel with the finding: the mask exists to keep
+  // them out of the review, and a selector naming them would carry past the screenshot the
+  // very thing it was masked from.
+  return { selector: element.masked ? '[masked]' : element.selector, kind: element.kind, box: element.box };
 }
 
 /**
@@ -194,19 +221,21 @@ function bounds(boxes: Box[]): Box {
 
 /**
  * The boxes an element occupies for the overlap check: a text element's line boxes, where
- * its words actually are, and every other element's box. A block heading's box runs the
- * width of its row, and a paragraph's box runs under a float its lines wrap round; judging
- * either by its box reads ordinary layout as a collision.
+ * its words actually are; an inline-level element's fragments, one per line it spans; every
+ * other element's box. A block heading's box runs the width of its row, a paragraph's box
+ * runs under a float its lines wrap round, and a wrapped link's bounding rectangle spans
+ * the space between its lines — judging any of them by its box reads ordinary layout as a
+ * collision.
  */
 function shapeOf(element: MeasuredElement): Box[] {
-  return element.kind === 'text' && element.text && element.text.length > 0
-    ? element.text
-    : [element.box];
+  if (element.kind === 'text' && element.text && element.text.length > 0) return element.text;
+  if (element.fragments && element.fragments.length > 0) return element.fragments;
+  return [element.box];
 }
 
-/** The boxes a clipping element's readable content occupies: words for text, boxes for controls. */
+/** The boxes a clipping element's readable content occupies: words for text, shapes for controls. */
 function readableShapeOf(element: MeasuredElement): Box[] {
-  if (element.kind === 'control') return [element.box];
+  if (element.kind === 'control') return shapeOf(element);
   return element.kind === 'text' ? shapeOf(element) : [];
 }
 
@@ -251,15 +280,19 @@ function inView(boxes: Box[], croppers: number[], elements: MeasuredElement[]): 
 }
 
 /**
- * The elements whose boxes can cut this one off: its collected ancestors, and itself. A
- * viewport-placed element is the exception — it paints where the viewport puts it, and an
- * ancestor's overflow does not reach it, so only its own box can cut it off. (An ancestor
- * that does clip a fixed descendant — a transformed wrapper — is recorded by the walk as an
+ * The elements whose boxes can cut this one off: its containing-block chain, and itself.
+ * Overflow clips a descendant only along that chain — an absolutely positioned element is
+ * placed by its containing block and escapes the overflow of every DOM ancestor between
+ * the two, so a popover in a `position: static` wrapper shows past an `overflow: hidden`
+ * one around it, exactly where a review needs to see what it covers. A viewport-placed
+ * element is the further exception — it paints where the viewport puts it, and no
+ * ancestor's overflow reaches it, so only its own box can cut it off. (An ancestor that
+ * does clip a fixed descendant — a transformed wrapper — is recorded by the walk as an
  * ordinary element, with no `fixed` mark, and clips like any other.)
  */
 function croppersOf(element: MeasuredElement, index: number): number[] {
   if (element.fixed) return [index];
-  return [...element.ancestors, index];
+  return [...(element.clippers ?? element.ancestors), index];
 }
 
 /**
@@ -323,8 +356,9 @@ export function analyzeLayout(
   // that reaches furthest is the one to name. An element reaches only as far as it shows:
   // its shape, so a paragraph's unbroken words count past the box its block keeps, cut to
   // what the boxes around it leave in view, so a carousel's later slides add nothing to the
-  // page's width. A scroll with no collected element past the edge (a walk that hit its
-  // limit, say) reports nothing rather than a finding that points at nothing.
+  // page's width. A scroll with no collected element past the edge still scrolls — a
+  // pseudo-element or a walk that hit its limit — so the finding names the page's own reach
+  // rather than staying silent about a sideways page.
   if (page.scrollWidth > page.viewportWidth + OVERFLOW_MIN_PX) {
     const rtl = page.direction === 'rtl';
     let worst: { element: MeasuredElement; beyond: number } | undefined;
@@ -337,13 +371,18 @@ export function analyzeLayout(
         if (beyond > OVERFLOW_MIN_PX && (!worst || beyond > worst.beyond)) worst = { element, beyond };
       }
     }
-    if (worst) {
-      overflows.push({
-        kind: 'horizontal-overflow',
-        element: refOf(worst.element),
-        beyond: Math.round(worst.beyond),
-      });
-    }
+    overflows.push(
+      worst
+        ? {
+            kind: 'horizontal-overflow',
+            element: refOf(worst.element),
+            beyond: Math.round(worst.beyond),
+          }
+        : {
+            kind: 'horizontal-overflow',
+            beyond: Math.round(page.scrollWidth - page.viewportWidth),
+          },
+    );
   }
 
   // Cut-off content: a box hiding overflow while its text or controls reach past its edge.
@@ -439,7 +478,11 @@ export function analyzeLayout(
   // The tie-break keeps two equally sized findings in one stable order, so a page that did
   // not change produces byte-identical findings.
   const selectorOf = (finding: LayoutFinding): string =>
-    finding.kind === 'overlap' ? finding.covered.selector : finding.element.selector;
+    finding.kind === 'overlap'
+      ? finding.covered.selector
+      : finding.kind === 'text-clip'
+        ? finding.element.selector
+        : (finding.element?.selector ?? '');
 
   // Counted before the trim: a summary that says 20 when 25 were detected would read as a
   // complete audit of a page it only half examined.

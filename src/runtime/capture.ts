@@ -542,13 +542,31 @@ export interface LayoutMeasurement {
  * live in the pure module, so the same measurements always yield the same findings.
  *
  * Ancestors are recorded as indices into the returned list, collected ancestors only, so
- * the analysis can tell a child inside its parent from two elements colliding; the
- * `data-diopsis-overlap` marking is read here because it is a property of the tree, not of
- * the boxes.
+ * the analysis can tell a child inside its parent from two elements colliding; beside them
+ * each element carries the chain that can actually clip it — its containing-block chain —
+ * because overflow cuts only along that chain. The `data-diopsis-overlap` marking is read
+ * here because it is a property of the tree, not of the boxes.
+ *
+ * `masks` names the regions the run hides from review: an element inside one is collected
+ * like any other, but marked, so the analysis can keep its identifiers out of the findings
+ * the mask exists to protect.
  */
-export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
+export async function measureLayout(
+  page: Page,
+  masks: readonly string[] = [],
+): Promise<LayoutMeasurement> {
   return page.evaluate(
-    ({ roots, limit, textBoxLimit }: { roots: readonly string[]; limit: number; textBoxLimit: number }) => {
+    ({
+      roots,
+      limit,
+      textBoxLimit,
+      masks,
+    }: {
+      roots: readonly string[];
+      limit: number;
+      textBoxLimit: number;
+      masks: readonly string[];
+    }) => {
       const MEDIA_TAGS = new Set(['img', 'video', 'canvas', 'svg', 'picture', 'iframe']);
       const CONTROL_TAGS = new Set([
         'button', 'a', 'input', 'select', 'textarea', 'label', 'summary',
@@ -564,12 +582,24 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
       };
       // Where an element's own words sit: one box per line fragment of each text node, so a
       // paragraph wrapping round a float, or a heading whose block runs on past its words,
-      // is judged by its text and not by its whole box. A long paragraph is folded into
-      // consecutive bands to stay a bounded list; bands still follow the lines they hold.
+      // is judged by its text and not by its whole box. Text that a slot has taken renders
+      // at the slot, so it is measured there — with the ancestry it renders under — and
+      // skipped at the DOM parent that owns the node; a slot with nothing assigned measures
+      // its own fallback instead. A long paragraph is folded into consecutive bands to stay
+      // a bounded list; bands still follow the lines they hold.
       const textOf = (element: Element): Box[] | undefined => {
         const boxes: Box[] = [];
-        for (const node of Array.from(element.childNodes)) {
-          if (node.nodeType !== Node.TEXT_NODE || !node.textContent?.trim()) continue;
+        let nodes: Node[];
+        if (element.tagName === 'SLOT') {
+          const assigned = (element as HTMLSlotElement).assignedNodes();
+          nodes = assigned.length > 0 ? assigned : Array.from(element.childNodes);
+        } else {
+          nodes = Array.from(element.childNodes).filter(
+            (node) => !(node instanceof Text && node.assignedSlot !== null),
+          );
+        }
+        const collect = (node: Node): void => {
+          if (node.nodeType !== Node.TEXT_NODE || !node.textContent?.trim()) return;
           const range = document.createRange();
           range.selectNodeContents(node);
           for (const fragment of Array.from(range.getClientRects())) {
@@ -579,7 +609,8 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
             const height = Math.round(fragment.bottom) - y;
             if (width > 0 && height > 0) boxes.push({ x, y, width, height });
           }
-        }
+        };
+        for (const node of nodes) collect(node);
         if (boxes.length === 0) return undefined;
         if (boxes.length <= textBoxLimit) return boxes;
         const per = Math.ceil(boxes.length / textBoxLimit);
@@ -593,6 +624,22 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
           bands.push({ x: left, y: top, width: right - left, height: bottom - top });
         }
         return bands;
+      };
+      // The boxes an inline-level element occupies, one per line it spans: its bounding
+      // rectangle is the hull of them and reaches across the space between its lines, where
+      // a sibling sits without anything overlapping. Only inline rendering makes a box of
+      // several fragments; everything else has one, which is the box already recorded.
+      const fragmentsOf = (element: Element, style: CSSStyleDeclaration): Box[] | undefined => {
+        if (!style.display.startsWith('inline')) return undefined;
+        const boxes: Box[] = [];
+        for (const fragment of Array.from(element.getClientRects())) {
+          const x = Math.round(fragment.left);
+          const y = Math.round(fragment.top);
+          const width = Math.round(fragment.right) - x;
+          const height = Math.round(fragment.bottom) - y;
+          if (width > 0 && height > 0) boxes.push({ x, y, width, height });
+        }
+        return boxes.length > 0 ? boxes : undefined;
       };
       // Screen-reader-only text is hidden from sight on purpose, and so is everything else
       // inside such a box: a box 1 px or less on an axis that clips that axis shows nothing
@@ -609,61 +656,61 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
       // is not visible — hidden and clipped content, and content a scroll away, all show only
       // inside the box — and `clip` for what it hides outright, which only `hidden` and
       // `clip` do; a scroll container's overflow is reachable, so it is never cut-off text.
-      // `crop` is read from the style, never from the measured overflow: scrollWidth sees
-      // only content past the right and bottom edges, so a child past the LEFT or TOP edge of
-      // an `overflow: hidden` box — clipped just as surely — is measured from the boxes
-      // themselves: how far the box's own descendants reach past those two edges, read from
-      // their rects, bounded so a pathological subtree cannot turn one box's read into a walk
-      // of its own.
-      const MAX_CLIPPED_DESCENDANTS = 500;
-      const overflowOf = (
+      // `crop` is read from the style; `clip` is decided after the walk, from the scroll
+      // sizes read here and from how far the content the walk collected reaches past the
+      // box's LEFT and TOP edges — the two edges scrollWidth and scrollHeight never see.
+      // The walk itself is the scan: it reaches through shadow roots and stops only at its
+      // own limit, where the analysis says the audit was incomplete, so no clipping can
+      // escape notice by sitting past a separate scan's cap or behind a shadow boundary.
+      // One entry per collected element, index-aligned; undefined for elements that crop
+      // nothing.
+      const clipFacts: Array<
+        | {
+            left: boolean;
+            top: boolean;
+            scrollX: number;
+            scrollY: number;
+            ellipsis: boolean;
+            lineClamp: boolean;
+          }
+        | undefined
+      > = [];
+      const cropOf = (
         element: Element,
         style: CSSStyleDeclaration,
-        rect: DOMRect,
-      ): Pick<MeasuredElement, 'clip' | 'crop'> => {
+      ): {
+        crop: { x: boolean; y: boolean };
+        facts: {
+          left: boolean;
+          top: boolean;
+          scrollX: number;
+          scrollY: number;
+          ellipsis: boolean;
+          lineClamp: boolean;
+        };
+      } | undefined => {
         const cropX = style.overflowX !== 'visible';
         const cropY = style.overflowY !== 'visible';
-        if (!cropX && !cropY) return {};
-        const clipsLeft = style.overflowX === 'hidden' || style.overflowX === 'clip';
-        const clipsTop = style.overflowY === 'hidden' || style.overflowY === 'clip';
-        let hiddenLeft = 0;
-        let hiddenTop = 0;
-        if (clipsLeft || clipsTop) {
-          for (const child of Array.from(element.querySelectorAll('*')).slice(
-            0,
-            MAX_CLIPPED_DESCENDANTS,
-          )) {
-            const box = child.getBoundingClientRect();
-            if (box.width <= 0 && box.height <= 0) continue;
-            if (clipsLeft) hiddenLeft = Math.max(hiddenLeft, rect.left - box.left);
-            if (clipsTop) hiddenTop = Math.max(hiddenTop, rect.top - box.top);
-          }
-        }
-        const hiddenX = Math.max(0, element.scrollWidth - element.clientWidth, hiddenLeft);
-        const hiddenY = Math.max(0, element.scrollHeight - element.clientHeight, hiddenTop);
-        const clipsX = clipsLeft && hiddenX > 1;
-        const clipsY = clipsTop && hiddenY > 1;
+        if (!cropX && !cropY) return undefined;
         return {
           crop: { x: cropX, y: cropY },
-          ...(clipsX || clipsY
-            ? {
-                clip: {
-                  x: clipsX ? hiddenX : 0,
-                  y: clipsY ? hiddenY : 0,
-                  ellipsis: style.textOverflow.includes('ellipsis'),
-                  lineClamp: (style as unknown as Record<string, string>).webkitLineClamp !== 'none',
-                },
-              }
-            : {}),
+          facts: {
+            left: style.overflowX === 'hidden' || style.overflowX === 'clip',
+            top: style.overflowY === 'hidden' || style.overflowY === 'clip',
+            scrollX: Math.max(0, element.scrollWidth - element.clientWidth),
+            scrollY: Math.max(0, element.scrollHeight - element.clientHeight),
+            ellipsis: style.textOverflow.includes('ellipsis'),
+            lineClamp: (style as unknown as Record<string, string>).webkitLineClamp !== 'none',
+          },
         };
       };
 
-      // The intended-overlap marking, read across shadow boundaries: `closest` stops at a
-      // shadow root, so a marking on the host (or further up its light DOM) is looked for by
-      // walking hosts — otherwise content a story marked as designed would be reported. A
-      // slotted element is climbed the same way through its slot: the wrapper around the
-      // slot is where the element renders, so a marking there governs it too.
-      const marked = (element: Element): boolean => {
+      // An element's ancestors the way it renders them: up the light DOM, through a slot to
+      // the wrapper around it in the shadow tree, and through a shadow root to its host —
+      // `closest` stops at each boundary, and both the intended-overlap marking and the
+      // run's masks are properties of that rendered chain.
+      const composedAncestors = (element: Element): Element[] => {
+        const found: Element[] = [];
         const seen = new Set<Node>();
         const climb = [element];
         while (climb.length > 0) {
@@ -671,14 +718,39 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
           if (seen.has(node)) continue;
           seen.add(node);
           if (node instanceof Element) {
-            if (node.hasAttribute('data-diopsis-overlap')) return true;
+            found.push(node);
             if (node.assignedSlot) climb.push(node.assignedSlot);
           }
           if (node.parentElement) climb.push(node.parentElement);
           else if (node.parentNode instanceof ShadowRoot) climb.push(node.parentNode.host);
         }
-        return false;
+        return found;
       };
+      // The intended-overlap marking, read across shadow boundaries the same way: a marking
+      // on the host — or further up its light DOM, or on the wrapper around a slot —
+      // governs the content that renders under it.
+      const marked = (element: Element): boolean =>
+        composedAncestors(element).some((ancestor) =>
+          ancestor.hasAttribute('data-diopsis-overlap'),
+        );
+      // Whether the element renders inside a region the run masks: its identifiers may not
+      // travel with a finding, so the element is collected masked and the analysis keeps
+      // its selector out of everything it records.
+      const insideMask =
+        masks.length > 0
+          ? (element: Element): boolean =>
+              composedAncestors(element).some((ancestor) =>
+                masks.some((selector) => {
+                  try {
+                    return ancestor.matches(selector);
+                  } catch {
+                    // A selector the page's CSS engine rejects names nothing; the run's own
+                    // screenshot would have said so already.
+                    return false;
+                  }
+                }),
+              )
+          : undefined;
 
       // Whether an element takes over the placement of a fixed-position descendant: a
       // transform, a perspective or a filter — announced ahead of time by `will-change`, or
@@ -712,8 +784,18 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
       const elements: MeasuredElement[] = [];
       let walked = 0;
       // An explicit stack, not recursion: the walk is bounded in element count, and a deep
-      // chain must not be able to trade that bound for a call-stack overflow.
-      const stack: Array<{ element: Element; collectedAncestors: number[]; fixedHeld: boolean }> = [];
+      // chain must not be able to trade that bound for a call-stack overflow. Each entry
+      // carries what its element inherited: the collected DOM ancestors, the collected
+      // containing-block chain that can clip it, the chain an absolutely positioned child
+      // would inherit (from the nearest ancestor that places it), and whether a fixed
+      // position has been taken over by an ancestor.
+      const stack: Array<{
+        element: Element;
+        collectedAncestors: number[];
+        inheritedClippers: number[];
+        absContainer: number[] | null;
+        fixedHeld: boolean;
+      }> = [];
       // The first render root that matches, never several: Storybook nests `#root` inside
       // `#storybook-root`, and walking both would measure the same subtree twice — every
       // element its own overlap. `componentClip` picks its root the same way.
@@ -722,9 +804,22 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
         rootElement = document.querySelector(selector);
         if (rootElement) break;
       }
-      if (rootElement) stack.push({ element: rootElement, collectedAncestors: [], fixedHeld: false });
+      if (rootElement)
+        stack.push({
+          element: rootElement,
+          collectedAncestors: [],
+          inheritedClippers: [],
+          absContainer: null,
+          fixedHeld: false,
+        });
       while (stack.length > 0 && walked < limit) {
-        const { element, collectedAncestors, fixedHeld } = stack.pop()!;
+        const {
+          element,
+          collectedAncestors,
+          inheritedClippers,
+          absContainer,
+          fixedHeld,
+        } = stack.pop()!;
         walked += 1;
         const rect = element.getBoundingClientRect();
         const style = window.getComputedStyle(element);
@@ -733,7 +828,23 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
         // set back, opacity multiplies down the tree, so a caption inside a wrapper waiting
         // to fade in on hover is as unseen as the wrapper.
         if (visuallyHidden(rect, style) || style.opacity === '0') continue;
+        const position = style.position;
+        // Overflow cuts a descendant only along its containing-block chain. An element
+        // placed by its containing block — absolutely positioned, or a fixed one an
+        // ancestor took over — escapes the overflow of every DOM ancestor between the two:
+        // the chain that clips it starts at the nearest ancestor that places it. An
+        // ordinarily placed element is cut by its DOM chain, and a fixed one the viewport
+        // places is cut by nothing but itself.
+        const viewportPlaced = position === 'fixed' && !fixedHeld;
+        const myClippers = viewportPlaced
+          ? []
+          : position === 'absolute' || position === 'fixed'
+            ? (absContainer ?? [])
+            : inheritedClippers;
         let ancestorsForChildren = collectedAncestors;
+        let clippersForChildren = inheritedClippers;
+        let absForChildren = absContainer;
+        let collectedIndex: number | undefined;
         if (rect.width > 0 && rect.height > 0) {
           const visible = style.visibility !== 'hidden' && style.display !== 'none';
           const tag = element.tagName.toLowerCase();
@@ -745,7 +856,7 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
               : text
                 ? ('text' as const)
                 : ('container' as const);
-          const { clip, crop } = overflowOf(element, style, rect);
+          const cropped = cropOf(element, style);
           // A plain container is collected only when it cuts content off — or when its own
           // box reaches past the edge the page scrolls towards. The page scrolls sideways
           // because something is that wide, and on a page of nested wrappers the wide thing
@@ -756,21 +867,65 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
           const y = Math.round(rect.top);
           const width = Math.round(rect.right) - x;
           const pastEdge = rtl ? x < -1 : x + width > layoutViewport + 1;
-          if (visible && (kind !== 'container' || crop !== undefined || pastEdge)) {
+          if (visible && (kind !== 'container' || cropped !== undefined || pastEdge)) {
             const index = elements.length;
+            const fragments = fragmentsOf(element, style);
             elements.push({
               selector: selectorOf(element),
               kind,
               box: { x, y, width, height: Math.round(rect.bottom) - y },
               ancestors: collectedAncestors,
+              clippers: myClippers,
               ...(text ? { text } : {}),
-              ...(clip ? { clip } : {}),
-              ...(crop ? { crop } : {}),
-              ...(style.position === 'fixed' && !fixedHeld ? { fixed: true as const } : {}),
+              ...(fragments ? { fragments } : {}),
+              ...(cropped ? { crop: cropped.crop } : {}),
+              ...(viewportPlaced ? { fixed: true as const } : {}),
               ...(marked(element) ? { intended: true as const } : {}),
+              ...(insideMask && insideMask(element) ? { masked: true as const } : {}),
             });
+            clipFacts.push(cropped?.facts);
+            collectedIndex = index;
             ancestorsForChildren = [...collectedAncestors, index];
+            clippersForChildren = [...myClippers, index];
           }
+        } else if (style.display === 'contents') {
+          // An element with `display: contents` generates no box: its children render as if
+          // children of its parent — and so does its own text, under the ancestry that
+          // renders it. The text is still content a finding can be about, so it is collected
+          // against the union of its words while its children inherit nothing from it: not
+          // its ancestry, not its clip chain — they are placed as its siblings are.
+          const tag = element.tagName.toLowerCase();
+          const text = MEDIA_TAGS.has(tag) ? undefined : textOf(element);
+          if (text && style.visibility !== 'hidden') {
+            const index = elements.length;
+            const left = Math.min(...text.map((box) => box.x));
+            const top = Math.min(...text.map((box) => box.y));
+            const right = Math.max(...text.map((box) => box.x + box.width));
+            const bottom = Math.max(...text.map((box) => box.y + box.height));
+            elements.push({
+              selector: selectorOf(element),
+              kind: MEDIA_TAGS.has(tag)
+                ? ('media' as const)
+                : CONTROL_TAGS.has(tag)
+                  ? ('control' as const)
+                  : ('text' as const),
+              box: { x: left, y: top, width: right - left, height: bottom - top },
+              ancestors: collectedAncestors,
+              clippers: myClippers,
+              text,
+              ...(marked(element) ? { intended: true as const } : {}),
+              ...(insideMask && insideMask(element) ? { masked: true as const } : {}),
+            });
+            clipFacts.push(undefined);
+            collectedIndex = index;
+          }
+        }
+        // An element that establishes a containing block for positioned descendants — any
+        // position besides static, or a transform-like property — hands them its own clip
+        // chain; a `display: contents` element generates no box to place anyone.
+        if (style.display !== 'contents' && (position !== 'static' || holdsFixed(style))) {
+          absForChildren =
+            collectedIndex === undefined ? myClippers : [...myClippers, collectedIndex];
         }
         // Light-DOM children first, then an open shadow root's — its content is laid out and
         // painted like any other, and the host is its ancestor for the pairing rules. A
@@ -792,8 +947,45 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
           stack.push({
             element: child,
             collectedAncestors: ancestorsForChildren,
+            inheritedClippers: clippersForChildren,
+            absContainer: absForChildren,
             fixedHeld: fixedHeld || holdsFixed(style),
           });
+        }
+      }
+
+      // What each clipping box hides past its LEFT and TOP edges — the two edges the scroll
+      // sizes never see — decided here, from the content the walk itself collected and
+      // judged along the chain that actually clips it. Deriving it from the walk is what
+      // keeps the coverage honest: content behind a shadow boundary or past any separate
+      // scan's cap is the walk's to miss, and a walk that misses says so.
+      const hiddenPast = elements.map(() => ({ left: 0, top: 0 }));
+      for (const element of elements) {
+        for (const cropper of element.clippers ?? element.ancestors) {
+          const facts = clipFacts[cropper];
+          const clipping = elements[cropper];
+          const past = hiddenPast[cropper];
+          if (!facts || !clipping || !past) continue;
+          if (facts.left) past.left = Math.max(past.left, clipping.box.x - element.box.x);
+          if (facts.top) past.top = Math.max(past.top, clipping.box.y - element.box.y);
+        }
+      }
+      for (const [index, facts] of clipFacts.entries()) {
+        if (!facts) continue;
+        const past = hiddenPast[index];
+        const element = elements[index];
+        if (!past || !element) continue;
+        const hiddenX = Math.max(facts.scrollX, past.left);
+        const hiddenY = Math.max(facts.scrollY, past.top);
+        const clipsX = facts.left && hiddenX > 1;
+        const clipsY = facts.top && hiddenY > 1;
+        if (clipsX || clipsY) {
+          element.clip = {
+            x: clipsX ? hiddenX : 0,
+            y: clipsY ? hiddenY : 0,
+            ellipsis: facts.ellipsis,
+            lineClamp: facts.lineClamp,
+          };
         }
       }
 
@@ -808,7 +1000,7 @@ export async function measureLayout(page: Page): Promise<LayoutMeasurement> {
         ...(stack.length > 0 ? { truncated: true as const } : {}),
       };
     },
-    { roots: RENDER_ROOTS, limit: MAX_WALKED_ELEMENTS, textBoxLimit: MAX_TEXT_BOXES },
+    { roots: RENDER_ROOTS, limit: MAX_WALKED_ELEMENTS, textBoxLimit: MAX_TEXT_BOXES, masks },
   );
 }
 

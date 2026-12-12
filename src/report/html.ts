@@ -742,10 +742,14 @@ function layoutList(layout) {
       const element = document.createElement('code');
       element.textContent = f.element.selector;
       line.append(element, ' hides ' + f.hidden + ' px of text on ' + f.axis);
-    } else {
+    } else if (f.element) {
       const element = document.createElement('code');
       element.textContent = f.element.selector;
       line.append(element, ' reaches ' + f.beyond + ' px past the page’s edge');
+    } else {
+      // The page scrolls and nothing measured reaches past the edge: a pseudo-element, or
+      // a walk that stopped early — the scroll is the finding either way.
+      line.append('the page scrolls ' + f.beyond + ' px sideways — no measured element reaches there');
     }
     detail.appendChild(line);
     item.appendChild(detail);

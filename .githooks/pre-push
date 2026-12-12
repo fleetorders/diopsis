@@ -465,6 +465,23 @@ if command -v etymd >/dev/null 2>&1; then
             fi
           done
           case $file in (*/*) dir=${file%/*} ;; (*) dir=. ;; esac
+          # The lowercased seen-list catches ASCII collisions early with a clear message, but
+          # a case-insensitive filesystem also folds Unicode spellings and normalisations
+          # `tr` cannot: the filesystem itself is the oracle for "this path already exists",
+          # so every directory component of the path is asked directly — a component that
+          # resolved to a symlink, including through a spelling the list above missed, refuses
+          # the whole materialisation before any write goes through it. (`set -C` guards the
+          # final component the same way: O_EXCL is applied by the filesystem, under whatever
+          # folding it actually does.)
+          probe=$dir
+          while :; do
+            if [ -L "$wt/$probe" ]; then
+              echo "✗ etymd audit: $file would be written through a symlinked path ($probe) — refusing the push rather than writing outside the materialised tree" >&2
+              exit 1
+            fi
+            case $probe in (.|'') break ;; esac
+            case $probe in (*/*) probe=${probe%/*} ;; (*) probe=. ;; esac
+          done
           mkdir -p -- "$wt/$dir" || exit 1
           case ${meta%% *} in
             (120000) ln -s -- "$(git cat-file blob "${meta##* }")" "$wt/$file" || exit 1 ;;
@@ -478,11 +495,25 @@ if command -v etymd >/dev/null 2>&1; then
         echo "✗ etymd audit: could not materialise $(git rev-parse --short "$tip" 2>/dev/null || echo "$tip") for the audit — a tracked entry could not be written as its raw blob — refusing the push rather than certifying bytes this gate did not read" >&2
         exit 1
       fi
+      # Verified from the index outward, not from a list of names: the materialisation is
+      # sound only if every tracked path exists in the tree with its own bytes. Unicode
+      # spellings a case-insensitive filesystem folds onto one path, or a write that went
+      # through a symlinked directory, leave a path missing or its bytes under another name —
+      # which update-index reports by re-hashing each path against the index read-tree'd
+      # from the tip being audited, without any string comparison of its own.
+      if ! run_gate git -c core.hooksPath=/dev/null -C "$wt" update-index --really-refresh; then
+        echo "✗ etymd audit: the materialised tree does not match $(git rev-parse --short "$tip" 2>/dev/null || echo "$tip") — a tracked path is missing or was written onto another — refusing the push rather than certifying bytes this gate did not read" >&2
+        exit 1
+      fi
       # The checkout's installed binaries, linked in for the audit run (see the block comment):
       # any failure here only restores the skip-with-disclosure behaviour, never blocks a push.
+      # The link is made only where nothing yet stands at its destination: `ln -s` into an
+      # existing directory — a tracked node_modules, or a symlink an entry placed there —
+      # writes THROUGH it, and the audit would run against a tree it did not materialise.
       checkout_root=$(git rev-parse --show-toplevel 2>/dev/null) \
         && [ -d "$checkout_root/node_modules" ] \
-        && ln -s "$checkout_root/node_modules" "$wt/node_modules" || :
+        && { [ -e "$wt/node_modules" ] || [ -L "$wt/node_modules" ] \
+          || ln -s "$checkout_root/node_modules" "$wt/node_modules"; } || :
       echo "› etymd audit --no-ledger --fail-on risk (at $(git rev-parse --short "$tip" 2>/dev/null || echo "$tip"), the pushed tip)"
       if ! (cd "$wt" && run_gate etymd audit --no-ledger --fail-on risk); then
         exit 1

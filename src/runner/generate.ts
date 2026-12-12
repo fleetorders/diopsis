@@ -384,7 +384,9 @@ async function framingOf(page, capture) {
 // regions the project configured Diopsis to hide are hidden in the review's artifacts too,
 // not only in the pixels the comparison judged.
 async function measureAndReport(page, capture, clip) {
-  const measurement = await measureLayout(page);
+  // The masks travel into the measurement: an element inside a masked region is collected
+  // like any other, but marked, so its identifiers never ride a finding out of the review.
+  const measurement = await measureLayout(page, plan.mask);
   const analysis = analyzeLayout(measurement.elements, measurement.page, measurement.truncated);
   test.info().annotations.push({ type: 'diopsis-layout', description: JSON.stringify(analysis) });
   if (analysis.findings.length === 0) return undefined;

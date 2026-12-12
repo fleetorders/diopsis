@@ -269,6 +269,13 @@ export async function mergeCommand(options: MergeOptions): Promise<number> {
   // names: the report's read follows symlinks, so a link planted inside the shard must
   // resolve inside it too. A path that names nothing is left through — the report says so
   // where its image would be — because a missing file was never a way in.
+  //
+  // The before-image is the one artifact with a legitimate history outside: shards written
+  // before baselines travelled inside them name the snapshot directory the run sat beside.
+  // Its path is left out with a warning — the bytes are read either way never — so a shard
+  // from such a run merges rather than being turned away whole.
+  const legacyBefore = new Set<string>();
+  const warnings: string[] = [];
   for (const shard of shards) {
     const realShardDir = await realpath(shard.dir);
     for (const capture of shard.summary.captures) {
@@ -277,6 +284,15 @@ export async function mergeCommand(options: MergeOptions): Promise<number> {
         if (relative === undefined) continue;
         const resolved = path.relative(shard.dir, path.resolve(shard.dir, relative));
         if (resolved === '' || resolved.startsWith('..') || path.isAbsolute(resolved)) {
+          if (kind === 'expected') {
+            legacyBefore.add(`${shard.dir}\n${capture.snapshotPath}`);
+            warnings.push(
+              `${say(shard.dir)}/summary.json names the before-image for ` +
+                `${capture.storyId} @${capture.width} outside the shard directory (${relative}) — ` +
+                'left out of the merged review.',
+            );
+            continue;
+          }
           return fail(
             `${say(shard.dir)}/summary.json names its ${kind} artifact for ` +
               `${capture.storyId} @${capture.width} outside the shard directory: ${relative}.`,
@@ -313,7 +329,11 @@ export async function mergeCommand(options: MergeOptions): Promise<number> {
         const artifacts: CaptureArtifacts = {};
         for (const kind of ['expected', 'actual', 'diff', 'shot'] as const) {
           const relative = capture.artifacts[kind];
-          if (relative !== undefined) artifacts[kind] = rewrite(shard.dir, relative);
+          // A legacy before-image left out above stays out: the merged review shows the
+          // capture without it, the way it shows any capture whose image is missing.
+          if (relative !== undefined && !(kind === 'expected' && legacyBefore.has(`${shard.dir}\n${capture.snapshotPath}`))) {
+            artifacts[kind] = rewrite(shard.dir, relative);
+          }
         }
         return { ...capture, artifacts };
       }),
@@ -382,6 +402,8 @@ export async function mergeCommand(options: MergeOptions): Promise<number> {
   const reportPath = path.join(mergedDir, 'report.html');
   await writeFile(summaryPath, `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
   await writeFile(reportPath, await renderReport(summary, mergedDir), 'utf8');
+
+  for (const warning of warnings) process.stderr.write(`${warning}\n`);
 
   const { totals: merged } = summary;
   const show = (target: string): string => displayPath(options.root, target);

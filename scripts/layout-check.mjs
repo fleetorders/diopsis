@@ -285,13 +285,67 @@ try {
   process.exit(1);
 }
 
+// A wrapped inline link beside a sibling span: the link's bounding rectangle is the hull of
+// both its lines and reaches left across the space before its first line — where the span
+// sits. Judged by its line fragments, one per line, the two are clear of each other.
+await writeFile(path.join(work, 'wrapped-link.html'), `<!doctype html><meta charset=utf-8>
+<style>body{margin:0;font:16px/20px sans-serif}</style>
+<div id="storybook-root" style="width:320px">
+  <span id="lead" style="display:inline-block;width:100px">Lead words</span><a
+    id="more" href="#">a link long enough to wrap onto a second line and keep going past it</a>
+</div>`);
+
+// An absolutely positioned button inside a static wrapper inside an overflow-hidden frame:
+// the frame does not place it, so it paints past the frame's edge, and what it covers there
+// is a finding. Cropping it to the frame's box — the DOM chain, not the containing-block
+// one — is the miss this page exists to catch.
+await writeFile(path.join(work, 'static-escape.html'), `<!doctype html><meta charset=utf-8>
+<style>body{margin:0}</style>
+<div id="storybook-root">
+  <div id="outer" style="position:relative;width:400px;height:100px">
+    <div id="frame" style="width:200px;height:60px;overflow:hidden">
+      <button id="escape" style="position:absolute;left:240px;top:0;width:40px;height:20px">✕</button>
+    </div>
+    <button id="visible" style="position:absolute;left:240px;top:0;width:40px;height:20px">✕</button>
+  </div>
+</div>`);
+
+// A page that scrolls sideways because of a pseudo-element: nothing walked reaches past the
+// edge, and the scroll is still the finding — named for the page, not for an element.
+await writeFile(path.join(work, 'pseudo-overflow.html'), `<!doctype html><meta charset=utf-8>
+<style>body{margin:0}
+#host{position:relative;width:320px;height:40px}
+#host::before{content:"";position:absolute;left:0;top:0;width:640px;height:10px}</style>
+<div id="storybook-root"><div id="host"></div></div>`);
+
+// A label with `display: contents`: it generates no box, but its text renders — under the
+// ancestry above it — and an image grown over that text is a finding like any other.
+await writeFile(path.join(work, 'contents-label.html'), `<!doctype html><meta charset=utf-8>
+<style>body{margin:0;font:16px/20px sans-serif}</style>
+<div id="storybook-root" style="position:relative;width:300px">
+  <label id="name" style="display:contents">A customer name worth masking</label>
+  <img id="cover" alt="" src="${pixel}"
+    style="position:absolute;left:0;top:0;width:200px;height:40px">
+</div>`);
+
+// The same overlap inside a region the run masks: the finding stands, but the masked
+// element's selector never leaves the page — the mask governs the record too.
+await writeFile(path.join(work, 'masked.html'), `<!doctype html><meta charset=utf-8>
+<style>body{margin:0;font:16px/20px sans-serif}</style>
+<div id="storybook-root" style="position:relative;width:300px">
+  <div id="secret"><p id="named" style="margin:0">A customer name worth masking</p></div>
+  <img id="cover" alt="" src="${pixel}"
+    style="position:absolute;left:0;top:0;width:200px;height:40px">
+</div>`);
+
 // One capture's worth of the pipeline, exactly as the generated spec runs it: open at the
-// width, walk, analyse — and the line a 'fail' run would fail the capture with.
-async function audit(file, storyId, width) {
+// width, walk, analyse — and the line a 'fail' run would fail the capture with. The masks,
+// when a page passes them, are the ones a configured run would hide from review.
+async function audit(file, storyId, width, masks = []) {
   const context = await browser.newContext({ viewport: { width, height: 900 } });
   const p = await context.newPage();
   await openStory(p, `${server.url}/${file}`, defaultConfig.stabilize);
-  const measurement = await measureLayout(p);
+  const measurement = await measureLayout(p, masks);
   const analysis = analyzeLayout(measurement.elements, measurement.page, measurement.truncated);
   await context.close();
   return {
@@ -500,6 +554,55 @@ try {
       escapedFinding?.kind === 'overlap' &&
       (escapedFinding.covered.selector === 'button#fixed' || escapedFinding.covering.selector === 'button#fixed'),
     JSON.stringify(escaped.findings),
+  );
+
+  const wrapped = await audit('wrapped-link.html', 'wrapped-link', 600);
+  check(
+    'a wrapped inline link is judged by its lines, not the hull across them',
+    wrapped.findings.length === 0 && wrapped.measured.includes('"fragments"'),
+    JSON.stringify(wrapped.findings),
+  );
+
+  const staticEscape = await audit('static-escape.html', 'static-escape', 600);
+  const [unclipped] = staticEscape.findings;
+  check(
+    'a positioned button escapes an overflow frame it sits inside but is not placed by',
+    staticEscape.findings.length === 1 &&
+      unclipped?.kind === 'overlap' &&
+      (unclipped.covered.selector === 'button#escape' || unclipped.covering.selector === 'button#escape'),
+    JSON.stringify(staticEscape.findings),
+  );
+
+  const pseudo = await audit('pseudo-overflow.html', 'pseudo-overflow', 320);
+  const [pseudoFinding] = pseudo.findings;
+  check(
+    'a sideways scroll with no measured culprit is reported for the page itself',
+    pseudo.findings.length === 1 &&
+      pseudoFinding?.kind === 'horizontal-overflow' &&
+      pseudoFinding.element === undefined &&
+      pseudoFinding.beyond === 320,
+    JSON.stringify(pseudo.findings),
+  );
+
+  const contentsLabel = await audit('contents-label.html', 'contents-label', 600);
+  const [contentsFinding] = contentsLabel.findings;
+  check(
+    'the text of a display:contents label is measured where it renders',
+    contentsLabel.findings.length === 1 &&
+      contentsFinding?.kind === 'overlap' &&
+      (contentsFinding.covered.selector === 'label#name' || contentsFinding.covering.selector === 'label#name'),
+    JSON.stringify(contentsLabel.findings),
+  );
+
+  const masked = await audit('masked.html', 'masked', 600, ['#secret']);
+  const [maskedFinding] = masked.findings;
+  check(
+    'a masked element is never named in the finding its overlap becomes',
+    masked.findings.length === 1 &&
+      maskedFinding?.kind === 'overlap' &&
+      (maskedFinding.covered.selector === '[masked]' || maskedFinding.covering.selector === '[masked]') &&
+      !JSON.stringify(masked.findings).includes('#named'),
+    JSON.stringify(masked.findings),
   );
 
   const again = await audit('car-over-title.html', 'car--over-title', 600);
