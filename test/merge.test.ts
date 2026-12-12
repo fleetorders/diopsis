@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
@@ -70,7 +70,11 @@ async function project(
     for (const entry of captures) {
       for (const kind of ['expected', 'actual', 'diff'] as const) {
         const relative = entry.artifacts[kind];
-        if (relative) await writeFile(path.join(dir, relative), 'png');
+        if (relative) {
+          const file = path.join(dir, relative);
+          await mkdir(path.dirname(file), { recursive: true });
+          await writeFile(file, 'png');
+        }
       }
     }
   }
@@ -551,6 +555,79 @@ describe('accepting a merged run', () => {
     const { code, err } = await runMerge(root);
     assert.equal(code, 2);
     assert.match(err, /capture 1 lacks/);
+  });
+
+  it('refuses an artifact that is a symlink leading outside the shard', async () => {
+    // The path check reads the summary's own text; the report's read follows symlinks, so
+    // the file the path names has to resolve inside the shard too — a planted link naming
+    // a file elsewhere must not have its bytes embedded into the merged report.
+    const root = await project([
+      {
+        shard: { index: 1, total: 1 },
+        captures: [capture({ status: 'changed', artifacts: { actual: 'test-results/a-actual.png' } })],
+      },
+    ]);
+    const outside = path.join(root, 'outside-secret.png');
+    await writeFile(outside, 'png');
+    const linked = path.join(root, '.diopsis', 'shard-1-of-1', 'test-results', 'a-actual.png');
+    await rm(linked);
+    await symlink(outside, linked);
+    const { code, err } = await runMerge(root);
+    assert.equal(code, 2);
+    assert.match(err, /through a symlink that leads outside the shard directory/);
+  });
+
+  it('still refuses a before-image that is a symlink planted inside the shard', async () => {
+    // The legacy carve-out below is for a path written outside the shard, the way an
+    // earlier release wrote it; a link planted inside the shard that leads outside is
+    // nobody's legacy, and its bytes are never embedded.
+    const root = await project([
+      {
+        shard: { index: 1, total: 1 },
+        captures: [
+          capture({
+            status: 'changed',
+            artifacts: { expected: 'test-results/a-expected.png', actual: 'test-results/a-actual.png' },
+          }),
+        ],
+      },
+    ]);
+    const outside = path.join(root, 'outside-secret.png');
+    await writeFile(outside, 'png');
+    const linked = path.join(root, '.diopsis', 'shard-1-of-1', 'test-results', 'a-expected.png');
+    await rm(linked);
+    await symlink(outside, linked);
+    const { code, err } = await runMerge(root);
+    assert.equal(code, 2);
+    assert.match(err, /through a symlink that leads outside the shard directory/);
+  });
+
+  it('leaves a legacy before-image out with a warning instead of refusing the shard', async () => {
+    // Shards written before baselines travelled inside them name the snapshot directory
+    // beside the run; the rest of such a shard is an ordinary one. Its before-image is
+    // omitted — the merged review shows the capture without it — and the bytes are never
+    // read from outside the shard.
+    const root = await project([
+      {
+        shard: { index: 1, total: 1 },
+        captures: [
+          capture({
+            status: 'changed',
+            artifacts: {
+              expected: '../__screenshots__/a--one/320w-linux-x64.png',
+              actual: 'test-results/a-actual.png',
+            },
+          }),
+        ],
+      },
+    ]);
+    const { code, err } = await runMerge(root);
+    assert.equal(code, 1);
+    assert.match(err, /names the before-image for a--one @320 outside the shard directory/);
+    const merged = await mergedSummary(root);
+    const found = merged.captures.find((c) => c.storyId === 'a--one');
+    assert.equal(found?.artifacts.expected, undefined);
+    assert.equal(found?.artifacts.actual, '../shard-1-of-1/test-results/a-actual.png');
   });
 });
 

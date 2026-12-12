@@ -1,5 +1,49 @@
 # diopsis
 
+## Unreleased
+
+### Patch Changes
+
+- The layout audit sees the pages it was missing: content inside open shadow roots, sideways
+  scrolling from an unbreakable word or a right-to-left row, and elements past a container's
+  left or top edge (which the scroll extents cannot see) are all measured now, and nested
+  Storybook render roots are walked once instead of measured over themselves. The layout
+  evidence screenshot wears the masks the compared captures wear, so a region configured to
+  be hidden never reaches the report or CI artifacts. A capture both audits flag keeps both
+  on its record — an accessibility failure no longer hides the layout findings of the same
+  run. Findings are counted before the report's display cap, and an audit that judged only
+  part of the page (capped candidates, or a walk that stopped at its limit) says so instead
+  of reading as clean. Embedded layout screenshots resolve in the report again. `merge`
+  refuses a shard summary naming an artifact outside its own directory, and moving a width
+  from `viewports` to `layout.widths` lets `prune` clean up its now-obsolete baseline. The
+  pushed-commit audit no longer clobbers the caller's Git index when a push runs from a
+  linked worktree with Git environment names exported.
+- The layout audit keeps improving at the edges it was added for: an audit whose coverage was
+  capped or truncated says so in the terminal and the report even when it found nothing, a
+  plain container wider than the viewport is named as the sideways scroll itself, content
+  clipped at a container's left or top edge is a cut-off finding, slotted content is judged
+  where its slot renders it (hidden by a transparent wrapper, marked intended by one), a
+  viewport-fixed element paints outside its ancestors' overflow, and the evidence screenshot
+  follows the capture's framing — a component capture is evidenced by the component.
+- Sharded runs carry their before-images inside their own directories, so shards merge
+  wherever they were downloaded; `merge` also refuses an artifact reached through a symlink
+  leading outside its shard. The pushed-commit audit refuses tracked names that collide
+  case-insensitively, rather than writing one through the other.
+- The layout audit judges what actually paints: a positioned element is cut only by the
+  boxes on its containing-block chain (so a popover escapes an `overflow: hidden` wrapper it
+  was wrongly clipped against), a wrapped inline control is judged per line instead of by
+  its bounding hull, the text of a `display: contents` element and of a slot's assigned
+  content is measured under the ancestry it renders under, and a sideways scroll is
+  reported even when no measured element reaches past the edge. Left- and top-edge clipping
+  is derived from the walk itself, so it has no separate scan to fall behind, and an element
+  inside a masked region is never named by its selector in a finding.
+- A shard's baselines are copied only when both ends resolve inside their directories, and a
+  rerun of the same shard rebuilds them rather than shipping the earlier run's screenshots;
+  shards from before baselines travelled inside them now merge, with their before-image left
+  out and a warning, instead of being refused whole. The pushed-commit audit verifies every
+  materialised path's bytes against the tip it audits and refuses to write through a
+  symlinked path component, under whatever spelling the filesystem folds.
+
 ## 0.3.1
 
 ### Patch Changes

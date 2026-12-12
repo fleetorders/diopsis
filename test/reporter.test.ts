@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import type { FullConfig, FullResult, TestCase, TestResult } from '@playwright/test/reporter';
 import { deflateSync } from 'node:zlib';
 
-import { resolveConfig } from '../src/config.ts';
+import { resolveConfig, type UserConfig } from '../src/config.ts';
 import { resolveMatrix } from '../src/matrix.ts';
 import DiopsisReporter, { errorTextOf, type DiopsisReporterOptions } from '../src/reporter.ts';
 import { NOT_RUN, type RunSummary } from '../src/report/summary.ts';
@@ -30,10 +30,12 @@ async function setup(
   retries = 0,
   /** Extra reporter options, for the surfaces only some runs carry. */
   extra: Partial<DiopsisReporterOptions> = {},
+  /** Config the plan is resolved with, for the captures only some configs plan. */
+  user: UserConfig = {},
 ): Promise<{ reporter: DiopsisReporter; outputDir: string }> {
   const root = await mkdtemp(path.join(tmpdir(), 'diopsis-reporter-'));
   temporaries.push(root);
-  const config = resolveConfig();
+  const config = resolveConfig(user);
   const { captures } = resolveMatrix(withStories, config, 'linux-x64');
   const planned = planCaptures(captures, path.join(root, '__screenshots__'));
   const outputDir = path.join(root, '.diopsis');
@@ -287,6 +289,130 @@ describe('DiopsisReporter', () => {
       Number.prototype.toLocaleString = original;
     }
     assert.match(out, /~ a--one @320  1,234,567 px differ/);
+  });
+
+  it('carries a shard’s before-image inside the shard, so the merge can embed it anywhere', async () => {
+    // A shard runs on one machine and is merged on another; a path climbing up to the
+    // snapshot directory names nothing there, and merge refuses it. The baseline travels
+    // with the shard instead, copied under baselines/ inside its own output directory.
+    const { reporter, outputDir } = await setup(stories, 0, { shard: { index: 1, total: 2 } });
+    const snapshotDirAbs = path.resolve(outputDir, '..', '__screenshots__');
+    const baseline = path.join(snapshotDirAbs, 'a--one', '320w-linux-x64.png');
+    await mkdir(path.dirname(baseline), { recursive: true });
+    await writeFile(baseline, 'baseline');
+
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        result({
+          annotations: [{ type: 'diopsis-baseline', description: 'present' }],
+        }),
+      );
+      await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+
+    const summary = await summaryAt(outputDir);
+    const capture = summary.captures.find((c) => c.storyId === 'a--one' && c.width === 320);
+    // Artifact names in the summary are report paths: forward slashes on every platform,
+    // because a shard merges on a machine that may not run Windows.
+    assert.equal(capture?.artifacts.expected, 'baselines/a--one/320w-linux-x64.png');
+    assert.equal(
+      await readFile(path.join(outputDir, capture?.artifacts.expected ?? ''), 'utf8'),
+      'baseline',
+    );
+  });
+
+  it('refuses a baseline that is a symlink out of the snapshot directory', async () => {
+    // `copyFileSync` follows symlinks: a baseline planted as a link out of the snapshot
+    // directory would carry bytes the run never wrote into the shard, where the merge's
+    // containment check — seeing them already inside — would vouch for them. The copy is
+    // refused and the shard keeps no before-image rather than one it cannot vouch for.
+    const { reporter, outputDir } = await setup(stories, 0, { shard: { index: 1, total: 2 } });
+    const snapshotDirAbs = path.resolve(outputDir, '..', '__screenshots__');
+    const baseline = path.join(snapshotDirAbs, 'a--one', '320w-linux-x64.png');
+    await mkdir(path.dirname(baseline), { recursive: true });
+    const outside = path.resolve(outputDir, '..', 'outside-secret.png');
+    await writeFile(outside, 'outside bytes');
+    await symlink(outside, baseline);
+
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        result({
+          annotations: [{ type: 'diopsis-baseline', description: 'present' }],
+        }),
+      );
+      await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+
+    const summary = await summaryAt(outputDir);
+    const capture = summary.captures.find((c) => c.storyId === 'a--one' && c.width === 320);
+    assert.equal(capture?.artifacts.expected, undefined);
+    // What the link named is untouched: no bytes moved.
+    assert.equal(await readFile(outside, 'utf8'), 'outside bytes');
+  });
+
+  it('refuses to write a shard baseline through a symlinked baselines directory', async () => {
+    // The copy's destination is verified like its source: a `baselines/` replaced by a
+    // link to elsewhere would have the shard's own before-images written through it,
+    // outside the output directory the run owns.
+    const { reporter, outputDir } = await setup(stories, 0, { shard: { index: 1, total: 2 } });
+    const snapshotDirAbs = path.resolve(outputDir, '..', '__screenshots__');
+    const baseline = path.join(snapshotDirAbs, 'a--one', '320w-linux-x64.png');
+    await mkdir(path.dirname(baseline), { recursive: true });
+    await writeFile(baseline, 'baseline');
+    const escape = path.resolve(outputDir, '..', 'escape');
+    await mkdir(escape);
+    await symlink(escape, path.join(outputDir, 'baselines'));
+
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        result({
+          annotations: [{ type: 'diopsis-baseline', description: 'present' }],
+        }),
+      );
+      await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+
+    const summary = await summaryAt(outputDir);
+    const capture = summary.captures.find((c) => c.storyId === 'a--one' && c.width === 320);
+    assert.equal(capture?.artifacts.expected, undefined);
+    const written = await readdir(escape);
+    assert.deepEqual(written, []);
+  });
+
+  it('rebuilds a shard\'s baselines directory rather than adding to the previous run\'s', async () => {
+    // An earlier run of the same shard — one narrowed to fewer stories — left its copies
+    // under `baselines/`; a rerun that did not clear them would ship the excluded
+    // stories' screenshots along with the shard.
+    const { reporter, outputDir } = await setup(stories, 0, { shard: { index: 1, total: 2 } });
+    const stale = path.join(outputDir, 'baselines', 'b--two', '320w-linux-x64.png');
+    await mkdir(path.dirname(stale), { recursive: true });
+    await writeFile(stale, 'previous run');
+
+    await withCapturedStdout(async () => {
+      await reporter.onBegin({} as FullConfig);
+    });
+    await assert.rejects(() => readFile(stale));
+
+    // The run's own copy still lands where the shard expects it.
+    const snapshotDirAbs = path.resolve(outputDir, '..', '__screenshots__');
+    const baseline = path.join(snapshotDirAbs, 'a--one', '320w-linux-x64.png');
+    await mkdir(path.dirname(baseline), { recursive: true });
+    await writeFile(baseline, 'baseline');
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        result({
+          annotations: [{ type: 'diopsis-baseline', description: 'present' }],
+        }),
+      );
+      await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+    const summary = await summaryAt(outputDir);
+    const capture = summary.captures.find((c) => c.storyId === 'a--one' && c.width === 320);
+    assert.equal(capture?.artifacts.expected, 'baselines/a--one/320w-linux-x64.png');
   });
 });
 
@@ -864,5 +990,162 @@ describe('DiopsisReporter with the accessibility audit', () => {
     });
     assert.doesNotMatch(out, /^  a11y /m);
     assert.equal((await summaryAt(outputDir)).totals.a11yNew, 0);
+  });
+});
+
+describe('the reporter and the layout audit', () => {
+  const overlap = {
+    kind: 'overlap',
+    covered: { selector: 'h1.title', kind: 'text', box: { x: 0, y: 0, width: 200, height: 30 } },
+    covering: { selector: 'img.car', kind: 'media', box: { x: 0, y: 0, width: 200, height: 120 } },
+    overlap: { width: 200, height: 30 },
+  };
+  const clip = {
+    kind: 'text-clip',
+    element: { selector: 'p.body', kind: 'text', box: { x: 0, y: 40, width: 100, height: 20 } },
+    axis: 'x',
+    hidden: 30,
+  };
+
+  const measured = (findings: unknown[]) =>
+    result({
+      annotations: [
+        { type: 'diopsis-baseline', description: 'present' },
+        { type: 'diopsis-layout', description: JSON.stringify(findings) },
+      ],
+    });
+
+  it('records a width\'s findings, with the width on the line', async () => {
+    const { reporter, outputDir } = await setup();
+    const { out } = await withCapturedStdout(async () => {
+      reporter.onTestEnd(testTitled('a--one @320'), measured([overlap, clip]));
+      await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+
+    const summary = await summaryAt(outputDir);
+    const capture = summary.captures.find((c) => c.storyId === 'a--one');
+    assert.deepEqual(capture?.layout?.findings, [overlap, clip]);
+    assert.equal(summary.totals.layoutFindings, 2);
+    // 'report' mode never touched the exit code, and the line carries the width — the same
+    // story can be broken at one width and clean at another.
+    assert.equal(capture?.status, 'unchanged');
+    assert.match(out, /  layout    2 findings in 1 story/);
+    assert.match(out, /  ! a--one @320  overlap ×1, text-clip ×1/);
+  });
+
+  it('counts findings the display cap hid, and says when coverage was capped', async () => {
+    const { reporter, outputDir } = await setup();
+    const { out } = await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        result({
+          annotations: [
+            { type: 'diopsis-baseline', description: 'present' },
+            {
+              type: 'diopsis-layout',
+              description: JSON.stringify({
+                findings: [overlap, clip],
+                total: 25,
+                counts: { overlap: 24, 'text-clip': 1 },
+                candidateCap: true,
+              }),
+            },
+          ],
+        }),
+      );
+      await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+    const summary = await summaryAt(outputDir);
+    // The total counts what was detected, and the line says both what the cap hid and that
+    // the audit judged only part of the page — never a clean-looking partial.
+    assert.equal(summary.totals.layoutFindings, 25);
+    assert.match(out, /  layout    25 findings in 1 story/);
+    assert.match(out, /  ! a--one @320  overlap ×24, text-clip ×1; \+23 more; overlap coverage capped/);
+  });
+
+  it('says a capped or truncated audit is incomplete even when it found nothing', async () => {
+    const { reporter, outputDir } = await setup();
+    const { out } = await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        result({
+          annotations: [
+            { type: 'diopsis-baseline', description: 'present' },
+            {
+              type: 'diopsis-layout',
+              description: JSON.stringify({
+                findings: [],
+                total: 0,
+                counts: {},
+                candidateCap: true,
+                walkTruncated: true,
+              }),
+            },
+          ],
+        }),
+      );
+      await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+    // The findings line prints with nothing to count: what the audit never judged must not
+    // read as a completed clean audit, which is what silence would say.
+    assert.match(out, /  ! a--one @320  overlap coverage capped; walk stopped at its limit/);
+  });
+
+  it('keeps a measured-clean width on the record — clean is a fact, not an absence', async () => {
+    const { reporter, outputDir } = await setup();
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(testTitled('a--one @320'), measured([]));
+      await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+    const summary = await summaryAt(outputDir);
+    // A payload from before the audit carried its own totals still reads as a bare list;
+    // the clean record it becomes carries the total the list implies.
+    assert.deepEqual(summary.captures.find((c) => c.storyId === 'a--one')?.layout, { findings: [], total: 0 });
+    assert.equal(summary.totals.layoutFindings, 0);
+  });
+
+  it('reads a failed layout-only capture as a layout to look at, never as a new story', async () => {
+    const { reporter, outputDir } = await setup(stories, 0, {}, {
+      layout: { mode: 'fail', widths: [480] },
+    });
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @480 [layout]'),
+        result({
+          status: 'failed',
+          errors: [{ message: 'Error: New layout findings: 1 in a--one @480 (overlap ×1)' }],
+          // The placeholder path of a layout-only capture never exists; a "missing" record
+          // for it must not decide the verdict.
+          annotations: [
+            { type: 'diopsis-baseline', description: 'missing' },
+            { type: 'diopsis-layout', description: JSON.stringify([overlap]) },
+          ],
+        }),
+      );
+      await reporter.onEnd({ status: 'failed' } as FullResult);
+    });
+    const summary = await summaryAt(outputDir);
+    const capture = summary.captures.find((c) => c.storyId === 'a--one' && c.width === 480);
+    assert.equal(capture?.status, 'changed');
+    assert.equal(summary.totals.new, 0);
+  });
+
+  it('reads an unreadable payload as unmeasured, never as clean', async () => {
+    const { reporter, outputDir } = await setup();
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        result({
+          annotations: [
+            { type: 'diopsis-baseline', description: 'present' },
+            { type: 'diopsis-layout', description: '{"findings":' },
+          ],
+        }),
+      );
+      await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+    const summary = await summaryAt(outputDir);
+    assert.equal(summary.captures.find((c) => c.storyId === 'a--one')?.layout, undefined);
+    assert.equal('layoutFindings' in summary.totals, false);
   });
 });
