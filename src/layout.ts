@@ -103,6 +103,12 @@ export interface PageGeometry {
    * sits past the viewport's right edge. Absent means left-to-right.
    */
   direction?: 'ltr' | 'rtl';
+  /**
+   * The page's own overflow cuts content past the sideways edge instead of scrolling to
+   * it — `overflow-x` other than `visible` on the root, or on the body when the root
+   * leaves its own visible. Absent means the page can scroll sideways.
+   */
+  viewportClipsX?: boolean;
 }
 
 /** Two content elements occupying the same pixels: the later one in document order covers the earlier. */
@@ -233,9 +239,15 @@ function shapeOf(element: MeasuredElement): Box[] {
   return [element.box];
 }
 
-/** The boxes a clipping element's readable content occupies: words for text, shapes for controls. */
+/**
+ * The boxes a clipping element's readable content occupies: words for text, shapes for
+ * controls — and a control's own words beside its shape, because a one-line label runs
+ * past the button holding it exactly like a paragraph's last word past its box.
+ */
 function readableShapeOf(element: MeasuredElement): Box[] {
-  if (element.kind === 'control') return shapeOf(element);
+  if (element.kind === 'control') {
+    return element.text ? [...shapeOf(element), ...element.text] : shapeOf(element);
+  }
   return element.kind === 'text' ? shapeOf(element) : [];
 }
 
@@ -299,9 +311,12 @@ function croppersOf(element: MeasuredElement, index: number): number[] {
  * How far readable content reaches past a clipping element's edges on one axis: its own
  * words, and the text and controls collected below it, each first cut to any nearer box
  * that cuts the same axis — one between them, or the descendant's own — since that box
- * hides or scrolls the overflow before this one can. Media is not counted on purpose — a
- * card cropping a tall image while its caption sits in full view is the design working,
- * where cut-off text is the design broken.
+ * hides or scrolls the overflow before this one can. Collected below it means along its
+ * clip chain, the one overflow actually travels: a descendant the box does not place — an
+ * absolutely positioned one painting outside it — reaches past its edges without being
+ * its hidden content, whatever the DOM says about where it sits. Media is not counted on
+ * purpose — a card cropping a tall image while its caption sits in full view is the
+ * design working, where cut-off text is the design broken.
  */
 function readableReach(
   element: MeasuredElement,
@@ -325,10 +340,10 @@ function readableReach(
   };
   if (element.text) measure(element.text, []);
   for (let other = index + 1; other < elements.length; other++) {
-    const ancestors = elements[other]!.ancestors;
-    const at = ancestors.indexOf(index);
+    const chain = elements[other]!.clippers ?? elements[other]!.ancestors;
+    const at = chain.indexOf(index);
     if (at === -1) continue;
-    measure(readableShapeOf(elements[other]!), [...ancestors.slice(at + 1), other]);
+    measure(readableShapeOf(elements[other]!), [...chain.slice(at + 1), other]);
   }
   return reach;
 }
@@ -358,11 +373,17 @@ export function analyzeLayout(
   // what the boxes around it leave in view, so a carousel's later slides add nothing to the
   // page's width. A scroll with no collected element past the edge still scrolls — a
   // pseudo-element or a walk that hit its limit — so the finding names the page's own reach
-  // rather than staying silent about a sideways page.
-  if (page.scrollWidth > page.viewportWidth + OVERFLOW_MIN_PX) {
+  // rather than staying silent about a sideways page. A page whose own overflow cuts the
+  // sideways edge never scrolls to it, whatever the scroll width says — the root's
+  // clipping took the scroll away.
+  if (!page.viewportClipsX && page.scrollWidth > page.viewportWidth + OVERFLOW_MIN_PX) {
     const rtl = page.direction === 'rtl';
     let worst: { element: MeasuredElement; beyond: number } | undefined;
     for (const [index, element] of elements.entries()) {
+      // A viewport-placed element cannot make the page scroll — it paints where the
+      // viewport puts it, whatever its box's reach past the edge — so it is never the one
+      // a sideways page is blamed on.
+      if (element.fixed) continue;
       // The box a wide row keeps and the words an unbreakable one runs on: whichever of the
       // two reaches further is what pushes the page past its edge.
       const reach = inView([element.box, ...shapeOf(element)], croppersOf(element, index), elements);

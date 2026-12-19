@@ -4,6 +4,23 @@
 
 ### Patch Changes
 
+- Run artifacts no longer carry what the masks exist to keep out: Playwright's
+  `error-context.md` — an aria snapshot of the whole page, masked regions included as plain
+  text — is removed when the run ends, before a CI job can upload it. A layout-only width in
+  report mode can no longer fail a run whose comparisons all passed: a story that hides its
+  contents at the breakpoint is recorded as unmeasured at that width instead. Masked
+  identifiers reach no finding: the mask regions are resolved by Playwright's own selector
+  engine, so `css=`-prefixed and shadow-crossing selectors mark their elements where the
+  page's CSS engine would have rejected the string.
+- The layout audit's judgements follow what paints: an element inside a positioned wrapper
+  the wrapper's own frame does not place is no longer clipped against that frame (its
+  overlap outside is found), a container laid out right-to-left reports content hidden past
+  its right edge (which no scroll extent sees), a control's own overflowing label counts as
+  the text its container cuts off, a viewport-fixed element is never blamed for sideways
+  scrolling, and a page whose root or body clips horizontal overflow reports no sideways
+  scroll. A shard that reruns empty — narrowed by a filter, or with nothing affected —
+  clears the previous run's artifacts instead of shipping them as its own, and the shard
+  cleanup refuses to delete a snapshot directory configured to overlap the copies.
 - The layout audit sees the pages it was missing: content inside open shadow roots, sideways
   scrolling from an unbreakable word or a right-to-left row, and elements past a container's
   left or top edge (which the scroll extents cannot see) are all measured now, and nested

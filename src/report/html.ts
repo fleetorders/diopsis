@@ -588,7 +588,7 @@ if (data.captures.some(c => c.accessibility && c.accessibility.violations.length
    so a story can appear clean at one width and flagged at another. An audit whose coverage
    was capped or truncated offers it too — what it never judged is not a clean result. */
 if (data.captures.some(c => c.layout &&
-    (c.layout.findings.length || c.layout.candidateCap || c.layout.walkTruncated))) {
+    (c.layout.findings.length || c.layout.candidateCap || c.layout.walkTruncated || c.layout.measureFailed))) {
   filters.appendChild(chip('layout', 'Layout'));
 }
 /* Carried captures are not in data.captures — they were never shot — so the chip counts the
@@ -636,7 +636,7 @@ function inFilter(c, key) {
     : key === 'unstable' ? !!c.unstable
     : key === 'a11y' ? !!(c.accessibility && c.accessibility.violations.length)
     : key === 'layout' ? !!(c.layout &&
-        (c.layout.findings.length || c.layout.candidateCap || c.layout.walkTruncated))
+        (c.layout.findings.length || c.layout.candidateCap || c.layout.walkTruncated || c.layout.measureFailed))
     : key === 'carried' ? false
     : c.status === key;
 }
@@ -770,15 +770,17 @@ function layoutList(layout) {
     more.appendChild(head);
     list.appendChild(more);
   }
-  if (layout.candidateCap || layout.walkTruncated) {
+  if (layout.candidateCap || layout.walkTruncated || layout.measureFailed) {
     const note = document.createElement('li');
     note.className = 'a11y-rule';
     const head = document.createElement('div');
     head.className = 'a11y-head';
     const code = document.createElement('code');
-    code.textContent = layout.walkTruncated
-      ? 'walk stopped at its element limit'
-      : 'overlap candidates capped';
+    code.textContent = layout.measureFailed
+      ? 'measurement failed at this width'
+      : layout.walkTruncated
+        ? 'walk stopped at its element limit'
+        : 'overlap candidates capped';
     head.appendChild(code);
     note.appendChild(head);
     list.appendChild(note);
@@ -1552,7 +1554,7 @@ function buildAll() {
       // capture: the audits are siblings, never nested verdicts. Incomplete coverage is
       // listed the same way findings are — an audit that judged only part of the page must
       // not read as a completed clean one.
-      if (c.layout && (c.layout.findings.length || c.layout.candidateCap || c.layout.walkTruncated)) {
+      if (c.layout && (c.layout.findings.length || c.layout.candidateCap || c.layout.walkTruncated || c.layout.measureFailed)) {
         box.appendChild(layoutList(c.layout));
       }
       det.appendChild(box);

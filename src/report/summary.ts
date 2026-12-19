@@ -45,6 +45,11 @@ export interface CaptureLayout {
   candidateCap?: true;
   /** The walk stopped at its element limit: what it never reached was never judged. */
   walkTruncated?: true;
+  /**
+   * The width could not be measured — the story would not render there. An unmeasured
+   * width, never a clean one.
+   */
+  measureFailed?: true;
 }
 
 export interface CaptureResult {

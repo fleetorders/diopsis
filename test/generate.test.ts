@@ -467,6 +467,16 @@ describe('generateProject with the layout audit', () => {
     // A finding at a layout-only width fails the capture like one at a compared width: a
     // break confined to a breakpoint no baseline covers is still a break.
     assert.match(spec, /const layoutFailure = await measureAndReport\(page, capture, await framingOf\(page, capture\)\);\s*\n\s*if \(layoutFailure\) throw new Error\(layoutFailure\);/);
+    // A layout-only width in report mode cannot fail the run by failing to render: a
+    // story that hides its contents at the breakpoint is recorded as unmeasured, and the
+    // widths that compare still decide.
+    assert.match(spec, /if \(capture\.layoutOnly && plan\.layout === 'report'\)/);
+    assert.match(spec, /measureFailed: true/);
+    // The masks reach the measurement as elements Playwright's own engine matched — the
+    // same regions the screenshots hide, selectors the page's CSS engine would reject
+    // included.
+    assert.match(spec, /page\.locator\(selector\)\.elementHandles\(\)/);
+    assert.match(spec, /measureLayout\(page, maskElements\)/);
     // The evidence shot wears the comparison's framing — the clip a component-scoped
     // capture selected, the page mode a page capture did — not a whole-page default.
     assert.match(spec, /measureAndReport\(page, capture, clip\)/);

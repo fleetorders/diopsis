@@ -1,13 +1,57 @@
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 
-import { explainEmptyRun, headerBlock, headerLine } from '../src/commands/run.ts';
+import { explainEmptyRun, headerBlock, headerLine, writeEmptyShard } from '../src/commands/run.ts';
 import { resolveConfig } from '../src/config.ts';
 import { loosenedStoryIds, resolveMatrix, shardCaptures } from '../src/matrix.ts';
 import type { StoryEntry } from '../src/story-index.ts';
 
 const stories = (ids: string[], tags: string[] = []): StoryEntry[] =>
   ids.map((id) => ({ id, name: id, title: id, tags }));
+
+describe('writeEmptyShard', () => {
+  it('clears the previous run\'s artifacts from the shard it empties', async () => {
+    // A shard rerun narrowed to nothing still replaces what it claims: baseline copies
+    // and evidence shots from the run before would ship with the uploaded shard as
+    // though the empty run produced them, and the merge would embed before-images of
+    // stories the plan no longer holds.
+    const root = await mkdtemp(path.join(tmpdir(), 'diopsis-empty-shard-'));
+    try {
+      const outputDir = path.join(root, '.diopsis', 'shard-1-of-2');
+      const staleBaseline = path.join(outputDir, 'baselines', 'a--one', '320w-linux-x64.png');
+      const staleShot = path.join(outputDir, 'test-results', 'a--one-320', 'layout-shot.png');
+      for (const stale of [staleBaseline, staleShot]) {
+        await mkdir(path.dirname(stale), { recursive: true });
+        await writeFile(stale, 'previous run');
+      }
+      const write = process.stdout.write;
+      process.stdout.write = (() => true) as typeof write;
+      try {
+        const exit = await writeEmptyShard({
+          root,
+          outputDir,
+          snapshotDir: '__screenshots__',
+          mode: 'run',
+          shard: { index: 1, total: 2 },
+          createdAt: '2026-01-01T00:00:00Z',
+        });
+        assert.equal(exit, 0);
+      } finally {
+        process.stdout.write = write;
+      }
+      await assert.rejects(() => readFile(staleBaseline));
+      await assert.rejects(() => readFile(staleShot));
+      const summary = JSON.parse(await readFile(path.join(outputDir, 'summary.json'), 'utf8'));
+      assert.equal(summary.captures.length, 0);
+      assert.equal(summary.shard.index, 1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('headerLine', () => {
   it('counts the stories actually captured, not the whole index', () => {

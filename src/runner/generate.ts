@@ -279,6 +279,28 @@ for (const capture of plan.captures) {
     }
 
     await page.setViewportSize({ width: capture.width, height: capture.height });
+
+    // A layout-only capture in report mode cannot fail its run by failing to render: the
+    // width is one only the audit measures — no baseline covers it — and a story that
+    // hides its contents at the breakpoint hides them, while the widths that compare still
+    // compared. The measurement that could not happen is recorded as exactly that, and
+    // the capture passes. In 'fail' mode the width is judged like any other: a break
+    // confined to a breakpoint no baseline covers is still a break.
+    if (capture.layoutOnly && plan.layout === 'report') {
+      try {
+        await openStory(page, storyUrlFor(plan.baseUrl, capture.storyId, capture.globals), plan.stabilize);
+        await measureAndReport(page, capture, await framingOf(page, capture));
+      } catch {
+        if (!test.info().annotations.some((annotation) => annotation.type === 'diopsis-layout')) {
+          test.info().annotations.push({
+            type: 'diopsis-layout',
+            description: JSON.stringify({ findings: [], total: 0, measureFailed: true }),
+          });
+        }
+      }
+      return;
+    }
+
     await openStory(page, storyUrlFor(plan.baseUrl, capture.storyId, capture.globals), plan.stabilize);
 
     // A layout-only capture exists for the audit alone: it navigates and measures and never
@@ -384,9 +406,16 @@ async function framingOf(page, capture) {
 // regions the project configured Diopsis to hide are hidden in the review's artifacts too,
 // not only in the pixels the comparison judged.
 async function measureAndReport(page, capture, clip) {
-  // The masks travel into the measurement: an element inside a masked region is collected
-  // like any other, but marked, so its identifiers never ride a finding out of the review.
-  const measurement = await measureLayout(page, plan.mask);
+  // The masks travel into the measurement as the elements Playwright's own selector engine
+  // matched — the same regions the screenshots hide, resolved the same way, 'css=' prefixes
+  // and shadow-crossing selectors included: the run's mask and the audit's must name the
+  // same regions however they are written. An element inside one is collected like any
+  // other, but marked, so its identifiers never ride a finding out of the review.
+  const maskElements = [];
+  for (const selector of plan.mask) {
+    maskElements.push(...(await page.locator(selector).elementHandles()));
+  }
+  const measurement = await measureLayout(page, maskElements);
   const analysis = analyzeLayout(measurement.elements, measurement.page, measurement.truncated);
   test.info().annotations.push({ type: 'diopsis-layout', description: JSON.stringify(analysis) });
   if (analysis.findings.length === 0) return undefined;

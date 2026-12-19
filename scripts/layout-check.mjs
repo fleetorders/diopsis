@@ -338,14 +338,50 @@ await writeFile(path.join(work, 'masked.html'), `<!doctype html><meta charset=ut
     style="position:absolute;left:0;top:0;width:200px;height:40px">
 </div>`);
 
+// Two overlapping buttons outside an overflow-hidden frame, one carried by a plain
+// absolutely positioned wrapper whose containing block is above the frame: the frame does
+// not place the wrapper, so its overflow cuts neither the wrapper nor the button inside
+// it — and the overlap out there is a finding all the same.
+await writeFile(path.join(work, 'escaping-wrapper.html'), `<!doctype html><meta charset=utf-8>
+<style>body{margin:0;font:14px/20px sans-serif}</style>
+<div id="storybook-root" style="position:relative;width:400px;height:120px">
+  <div id="frame" style="overflow:hidden;width:200px;height:120px">
+    <div id="wrap" style="position:absolute;left:220px;top:10px;width:120px;height:40px">
+      <button id="one" style="width:120px;height:40px">One</button>
+    </div>
+  </div>
+  <button id="two" style="position:absolute;left:260px;top:10px;width:120px;height:40px">Two</button>
+</div>`);
+
+// A container laid out right-to-left, its button parked past the right edge: the edge an
+// RTL box does not scroll towards, so no scroll size sees it — the walk's own geometry
+// must, or the cut-off stays silent.
+await writeFile(path.join(work, 'rtl-cut.html'), `<!doctype html><meta charset=utf-8>
+<style>body{margin:0;font:14px/20px sans-serif}</style>
+<div id="storybook-root" style="width:300px;height:120px">
+  <div id="box" dir="rtl" style="position:relative;overflow:hidden;width:200px;height:60px">
+    <button id="cut" style="position:absolute;left:150px;top:10px;width:100px;height:40px">Hidden</button>
+  </div>
+</div>`);
+
+// A row wider than the viewport on a page whose body clips sideways overflow: the scroll
+// width still reports the row, but the page cannot scroll to it — that is a cut, not a
+// scroll, and the audit must not report one.
+await writeFile(path.join(work, 'clipped-root.html'), `<!doctype html><meta charset=utf-8>
+<style>body{margin:0;font:14px/20px sans-serif;overflow-x:hidden}</style>
+<div id="storybook-root" style="width:900px;height:40px"><p style="margin:0">A row wider than the viewport</p></div>`);
+
 // One capture's worth of the pipeline, exactly as the generated spec runs it: open at the
 // width, walk, analyse — and the line a 'fail' run would fail the capture with. The masks,
-// when a page passes them, are the ones a configured run would hide from review.
+// when a page passes them, are resolved to elements by Playwright's own selector engine,
+// the way the generated spec resolves them for a run.
 async function audit(file, storyId, width, masks = []) {
   const context = await browser.newContext({ viewport: { width, height: 900 } });
   const p = await context.newPage();
   await openStory(p, `${server.url}/${file}`, defaultConfig.stabilize);
-  const measurement = await measureLayout(p, masks);
+  const maskElements = [];
+  for (const selector of masks) maskElements.push(...(await p.locator(selector).elementHandles()));
+  const measurement = await measureLayout(p, maskElements);
   const analysis = analyzeLayout(measurement.elements, measurement.page, measurement.truncated);
   await context.close();
   return {
@@ -603,6 +639,36 @@ try {
       (maskedFinding.covered.selector === '[masked]' || maskedFinding.covering.selector === '[masked]') &&
       !JSON.stringify(masked.findings).includes('#named'),
     JSON.stringify(masked.findings),
+  );
+
+  const escaping = await audit('escaping-wrapper.html', 'escaping-wrapper', 500);
+  const [escapeFinding] = escaping.findings;
+  check(
+    'an overlap outside a frame a positioned wrapper escapes is still found',
+    escaping.findings.length === 1 &&
+      escapeFinding?.kind === 'overlap' &&
+      escapeFinding.covered.selector === 'button#one' &&
+      escapeFinding.covering.selector === 'button#two',
+    JSON.stringify(escaping.findings),
+  );
+
+  const rtlCut = await audit('rtl-cut.html', 'rtl-cut', 400);
+  const [rtlFinding] = rtlCut.findings;
+  check(
+    'a right-to-left container hides content past its right edge',
+    rtl.findings.length === 1 &&
+      rtlFinding?.kind === 'text-clip' &&
+      rtlFinding.element.selector === 'div#box' &&
+      rtlFinding.axis === 'x' &&
+      rtlFinding.hidden === 50,
+    JSON.stringify(rtl.findings),
+  );
+
+  const clippedRoot = await audit('clipped-root.html', 'clipped-root', 400);
+  check(
+    'a page whose body clips sideways overflow reports no sideways scrolling',
+    clippedRoot.findings.length === 0,
+    JSON.stringify(clippedRoot.findings),
   );
 
   const again = await audit('car-over-title.html', 'car--over-title', 600);

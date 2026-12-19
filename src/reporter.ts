@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path, { dirname } from 'node:path';
 
@@ -169,6 +169,7 @@ function layoutOf(result: TestResult): CaptureLayout | undefined {
       counts?: unknown;
       candidateCap?: unknown;
       walkTruncated?: unknown;
+      measureFailed?: unknown;
     };
     return {
       findings: analysis.findings,
@@ -176,6 +177,7 @@ function layoutOf(result: TestResult): CaptureLayout | undefined {
       ...(isCounts(analysis.counts) ? { counts: analysis.counts } : {}),
       ...(analysis.candidateCap === true ? { candidateCap: true } : {}),
       ...(analysis.walkTruncated === true ? { walkTruncated: true } : {}),
+      ...(analysis.measureFailed === true ? { measureFailed: true } : {}),
     };
   } catch {
     return undefined;
@@ -216,6 +218,41 @@ function notRunCapture(planned: PlannedCapture): CaptureResult {
 function inside(root: string, target: string): boolean {
   const relative = path.relative(root, target);
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+/** A path resolved to its real self when it exists, left lexical when it does not yet. */
+function realpathish(target: string): string {
+  try {
+    return realpathSync(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
+/**
+ * Remove every `error-context.md` Playwright wrote under the run's `test-results`: the
+ * file is an aria snapshot of the whole page as Playwright saw it — every text on it,
+ * including the text of the regions the run masks specifically to keep them out of review
+ * — and it is written for a workflow Diopsis does not have, pasting an error into an
+ * assistant. The self-contained report is the review surface, so the file never outlives
+ * the run that produced it.
+ */
+function removeErrorContexts(outputDir: string): void {
+  const visit = (dir: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      // Nothing there: nothing to remove.
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) visit(full);
+      else if (entry.name === 'error-context.md') rmSync(full, { force: true });
+    }
+  };
+  visit(path.join(outputDir, 'test-results'));
 }
 
 /**
@@ -354,9 +391,22 @@ export default class DiopsisReporter implements Reporter {
   async onBegin(_config: FullConfig): Promise<void> {
     // A shard's `baselines/` is rebuilt by the run that owns it: an earlier run of the same
     // shard — one narrowed to fewer stories — would otherwise leave its copies behind, and
-    // uploading the shard would ship screenshots the run never took.
+    // uploading the shard would ship screenshots the run never took. The one thing this
+    // deletion must never take is the configured baselines themselves: a snapshot
+    // directory overlapping the copy directory — inside it, or around it — is sent apart
+    // with a warning rather than cleared.
     if (this.options.shard) {
-      rmSync(path.join(this.options.outputDir, 'baselines'), { recursive: true, force: true });
+      const copies = path.join(this.options.outputDir, 'baselines');
+      const resolvedCopies = realpathish(copies);
+      const resolvedSnapshots = realpathish(this.options.snapshotDirAbs);
+      if (inside(resolvedCopies, resolvedSnapshots) || inside(resolvedSnapshots, resolvedCopies)) {
+        process.stderr.write(
+          'warning: the snapshot directory overlaps the shard baseline copies — not clearing ' +
+            'them; configure snapshotDir and outputDir apart.\n',
+        );
+      } else {
+        rmSync(copies, { recursive: true, force: true });
+      }
     }
     this.plan = JSON.parse(await readFile(this.options.planPath, 'utf8')) as RunPlan;
     // Built once here: re-indexing per test was the reporter's own quadratic on large suites.
@@ -484,6 +534,9 @@ export default class DiopsisReporter implements Reporter {
   async onEnd(runResult: FullResult): Promise<void> {
     // Every region pass must land before the summary freezes the results it mutates.
     await Promise.all(this.regionWork);
+    // Before anything reads or uploads this run's artifacts: Playwright's error contexts
+    // carry the whole page as text, masks and all, and are not part of the review.
+    removeErrorContexts(this.options.outputDir);
     const interrupted = runResult.status === 'interrupted';
     // Report in plan order, so the list is stable between runs rather than finish-order.
     // A capture the run never reached is still listed: an interrupted run must not
@@ -581,9 +634,12 @@ export default class DiopsisReporter implements Reporter {
       // audited capture in 'report' mode still prints its findings even when its pixels
       // matched, because the findings are the review. Incomplete coverage prints the same
       // way: an audit that judged only part of the page must not read as a completed clean
-      // one — the finding it never reached is indistinguishable from one it never had.
+      // one — the finding it never reached is indistinguishable from one it never had —
+      // and a width the audit could not measure at all is the same fact.
       const layoutIncomplete =
-        capture.layout?.candidateCap === true || capture.layout?.walkTruncated === true;
+        capture.layout?.candidateCap === true ||
+        capture.layout?.walkTruncated === true ||
+        capture.layout?.measureFailed === true;
       if (
         capture.status === 'unchanged' &&
         !capture.unstable &&
@@ -650,6 +706,7 @@ export default class DiopsisReporter implements Reporter {
             : []),
           ...(layout.candidateCap ? ['overlap coverage capped'] : []),
           ...(layout.walkTruncated ? ['walk stopped at its limit'] : []),
+          ...(layout.measureFailed ? ['measurement failed at this width'] : []),
         ].filter(Boolean);
         lines.push(
           `  ! ${capture.storyId}${capture.mode ? `[@${capture.mode}]` : ''} @${capture.width}  ${parts.join('; ')}`,

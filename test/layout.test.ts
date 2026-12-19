@@ -380,6 +380,55 @@ describe('analyzeLayout — text clips', () => {
     });
     assert.deepEqual(findingsOf([card, list, item], page()), []);
   });
+
+  it('does not count content a positioned child paints outside the box as its hidden text', () => {
+    // A card hiding 78 px of overflow whose only collected content is a button an
+    // absolutely positioned wrapper paints past the card's edge: the DOM says the button
+    // is inside the card, the clip chain — the one overflow travels — says it is not, and
+    // content the card does not clip is not text the card hides.
+    const card = element('div.card', { x: 0, y: 0, width: 200, height: 120 }, {
+      kind: 'container',
+      clip: { x: 78, y: 0, ellipsis: false, lineClamp: false },
+    });
+    const escaping = element('button.done', { x: 210, y: 0, width: 68, height: 20 }, {
+      kind: 'control',
+      ancestors: [0],
+      clippers: [],
+    });
+    assert.deepEqual(findingsOf([card, escaping], page()), []);
+    // Placed by the card instead — in its clip chain — the same button is text it hides.
+    const placed = { ...escaping, clippers: [0] };
+    const [finding] = findingsOf([card, placed], page());
+    assert.deepEqual(
+      finding && finding.kind === 'text-clip'
+        ? { axis: finding.axis, hidden: finding.hidden }
+        : undefined,
+      { axis: 'x', hidden: 78 },
+    );
+  });
+
+  it('counts a control\'s own overflowing label as text its container hides', () => {
+    // A one-line button 95 px wide inside a 100 px container that hides overflow: the
+    // label's unbroken text runs on to 259 px, past the button and the container both.
+    // Judged by the button's shape alone the container hides nothing; the label's words
+    // are what the container cuts off.
+    const container = element('div.bar', { x: 0, y: 0, width: 100, height: 40 }, {
+      kind: 'container',
+      clip: { x: 159, y: 0, ellipsis: false, lineClamp: false },
+    });
+    const button = element('button.save', { x: 0, y: 0, width: 95, height: 40 }, {
+      kind: 'control',
+      ancestors: [0],
+      text: [{ x: 0, y: 0, width: 259, height: 40 }],
+    });
+    const [finding] = findingsOf([container, button], page());
+    assert.deepEqual(
+      finding && finding.kind === 'text-clip'
+        ? { selector: finding.element.selector, axis: finding.axis, hidden: finding.hidden }
+        : undefined,
+      { selector: 'div.bar', axis: 'x', hidden: 159 },
+    );
+  });
 });
 
 describe('analyzeLayout — horizontal overflow', () => {
@@ -468,6 +517,35 @@ describe('analyzeLayout — horizontal overflow', () => {
         ? { element: finding.element, beyond: finding.beyond }
         : undefined,
       { element: undefined, beyond: 180 },
+    );
+  });
+
+  it('never blames a viewport-placed element for sideways scrolling', () => {
+    // A fixed button parked past the viewport's right edge paints where the viewport puts
+    // it; it cannot make the page scroll, so the row that actually pushes the page wide is
+    // the one named — however much further the fixed box reaches.
+    const row = element('p.row', { x: 0, y: 0, width: 370, height: 20 });
+    const fixed = element('button.help', { x: 1200, y: 0, width: 249, height: 20 }, {
+      kind: 'control',
+      fixed: true,
+    });
+    const [finding] = findingsOf([row, fixed], page({ viewportWidth: 320, scrollWidth: 370 }));
+    assert.deepEqual(
+      finding && finding.kind === 'horizontal-overflow'
+        ? { selector: finding.element?.selector, beyond: finding.beyond }
+        : undefined,
+      { selector: 'p.row', beyond: 50 },
+    );
+  });
+
+  it('stays silent on a page whose own overflow cuts the sideways edge', () => {
+    // The root clips horizontal overflow: the scroll width still reports what lies past
+    // the edge, but the page cannot scroll to it — the content is cut, not reached, and a
+    // sideways-scrolling finding would name a scroll that cannot happen.
+    const wide = element('div.wide', { x: 0, y: 0, width: 400, height: 20 }, { kind: 'container' });
+    assert.deepEqual(
+      findingsOf([wide], page({ viewportWidth: 320, scrollWidth: 400, viewportClipsX: true })),
+      [],
     );
   });
 });

@@ -28,8 +28,11 @@ async function setup(
   withStories: StoryEntry[] = stories,
   /** The retries the simulated run was generated with; 0 is a no-retry run. */
   retries = 0,
-  /** Extra reporter options, for the surfaces only some runs carry. */
-  extra: Partial<DiopsisReporterOptions> = {},
+  /** Extra reporter options, for the surfaces only some runs carry — as values, or as a
+   * function of the run's own directories when an option must point inside them. */
+  extra:
+    | Partial<DiopsisReporterOptions>
+    | ((dirs: { root: string; outputDir: string }) => Partial<DiopsisReporterOptions>) = {},
   /** Config the plan is resolved with, for the captures only some configs plan. */
   user: UserConfig = {},
 ): Promise<{ reporter: DiopsisReporter; outputDir: string }> {
@@ -52,6 +55,7 @@ async function setup(
       fullPage: config.fullPage,
     }),
   );
+  const resolved = typeof extra === 'function' ? extra({ root, outputDir }) : extra;
   const reporter = new DiopsisReporter({
     planPath,
     outputDir,
@@ -62,7 +66,7 @@ async function setup(
     platform: 'linux',
     arch: 'x64',
     createdAt: '2026-01-01T00:00:00Z',
-    ...extra,
+    ...resolved,
   });
   await reporter.onBegin({} as FullConfig);
   return { reporter, outputDir };
@@ -90,6 +94,22 @@ async function withCapturedStdout<T>(run: () => Promise<T>): Promise<{ value: T;
     return { value, out };
   } finally {
     process.stdout.write = write;
+  }
+}
+
+/** Warnings go to stderr; the same capture, so a test can assert what it says — or silence it. */
+async function withCapturedStderr<T>(run: () => Promise<T>): Promise<{ value: T; err: string }> {
+  const write = process.stderr.write;
+  let err = '';
+  process.stderr.write = ((chunk: unknown) => {
+    err += String(chunk);
+    return true;
+  }) as typeof write;
+  try {
+    const value = await run();
+    return { value, err };
+  } finally {
+    process.stderr.write = write;
   }
 }
 
@@ -413,6 +433,45 @@ describe('DiopsisReporter', () => {
     const summary = await summaryAt(outputDir);
     const capture = summary.captures.find((c) => c.storyId === 'a--one' && c.width === 320);
     assert.equal(capture?.artifacts.expected, 'baselines/a--one/320w-linux-x64.png');
+  });
+
+  it('keeps the configured baselines when they live inside the shard\'s copy directory', async () => {
+    // The shard cleanup rebuilds `baselines/` inside the output directory; a snapshot
+    // directory configured to live inside it — an overlapping setup — would have that
+    // rebuild delete the baselines the run compares against. The overlap is refused with
+    // a warning instead, and the baselines stay.
+    const { reporter, outputDir } = await setup(stories, 0, ({ outputDir: dir }) => ({
+      shard: { index: 1, total: 2 },
+      snapshotDirAbs: path.join(dir, 'baselines', 'configured'),
+    }));
+    const baseline = path.join(outputDir, 'baselines', 'configured', 'a--one', '320w-linux-x64.png');
+    await mkdir(path.dirname(baseline), { recursive: true });
+    await writeFile(baseline, 'configured baseline');
+    const { err } = await withCapturedStderr(async () => {
+      await withCapturedStdout(async () => {
+        await reporter.onBegin({} as FullConfig);
+      });
+    });
+    assert.equal(await readFile(baseline, 'utf8'), 'configured baseline');
+    assert.match(err, /snapshot directory overlaps the shard baseline copies/);
+  });
+
+  it('removes Playwright\'s error contexts, which carry the page as text', async () => {
+    // `error-context.md` is an aria snapshot of the whole page as Playwright saw it — every
+    // text on it, including the regions the run masks to keep them out of review — written
+    // beside the artifacts a CI job uploads. The report is the review surface, so the file
+    // never outlives the run; the images beside it are not the file's to take with it.
+    const { reporter, outputDir } = await setup();
+    const context = path.join(outputDir, 'test-results', 'a--one-320', 'error-context.md');
+    const kept = path.join(outputDir, 'test-results', 'a--one-320', 'test-failed-1.png');
+    await mkdir(path.dirname(context), { recursive: true });
+    await writeFile(context, '- button "Pay now: the whole balance"');
+    await writeFile(kept, 'pixels');
+    await withCapturedStdout(async () => {
+      await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+    await assert.rejects(() => readFile(context));
+    assert.equal(await readFile(kept, 'utf8'), 'pixels');
   });
 });
 
@@ -1147,5 +1206,32 @@ describe('the reporter and the layout audit', () => {
     const summary = await summaryAt(outputDir);
     assert.equal(summary.captures.find((c) => c.storyId === 'a--one')?.layout, undefined);
     assert.equal('layoutFindings' in summary.totals, false);
+  });
+
+  it('records a width the audit could not measure, and says so on the line', async () => {
+    // A story that will not render at a width only the audit measures is not a failed
+    // run: the capture passes, the width is on the record as unmeasured — the same way
+    // incomplete coverage is, never reading as a clean one.
+    const { reporter, outputDir } = await setup();
+    const { out } = await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        result({
+          annotations: [
+            { type: 'diopsis-baseline', description: 'present' },
+            {
+              type: 'diopsis-layout',
+              description: JSON.stringify({ findings: [], total: 0, counts: {}, measureFailed: true }),
+            },
+          ],
+        }),
+      );
+      await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+    const summary = await summaryAt(outputDir);
+    const capture = summary.captures.find((c) => c.storyId === 'a--one');
+    assert.equal(capture?.layout?.measureFailed, true);
+    assert.equal(capture?.status, 'unchanged');
+    assert.match(out, /  ! a--one @320  measurement failed at this width/);
   });
 });

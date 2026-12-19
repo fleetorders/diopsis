@@ -1,4 +1,4 @@
-import type { Locator, Page } from '@playwright/test';
+import type { ElementHandle, Locator, Page } from '@playwright/test';
 import type { RawA11yViolation } from '../accessibility.ts';
 import type { StabilizeOptions } from '../config.ts';
 import type { Box, MeasuredElement, PageGeometry } from '../layout.ts';
@@ -547,26 +547,32 @@ export interface LayoutMeasurement {
  * because overflow cuts only along that chain. The `data-diopsis-overlap` marking is read
  * here because it is a property of the tree, not of the boxes.
  *
- * `masks` names the regions the run hides from review: an element inside one is collected
- * like any other, but marked, so the analysis can keep its identifiers out of the findings
- * the mask exists to protect.
+ * `maskElements` names the regions the run hides from review, already resolved to elements
+ * by Playwright's own selector engine — the same regions the screenshots mask, matched the
+ * same way, `css=` prefixes and shadow-crossing selectors included. An element inside one
+ * is collected like any other, but marked, so the analysis can keep its identifiers out of
+ * the findings the mask exists to protect; matching is identity along the composed chain,
+ * never a re-parse of the selector string the page's CSS engine would reject.
  */
 export async function measureLayout(
   page: Page,
-  masks: readonly string[] = [],
+  /** The masked regions, resolved to elements by Playwright's own selector engine. */
+  masks: readonly ElementHandle[] = [],
 ): Promise<LayoutMeasurement> {
   return page.evaluate(
     ({
       roots,
       limit,
       textBoxLimit,
-      masks,
+      maskElements,
     }: {
       roots: readonly string[];
       limit: number;
       textBoxLimit: number;
-      masks: readonly string[];
+      maskElements: readonly unknown[];
     }) => {
+      // Element handles cross into the page as the elements they hold.
+      const masked = maskElements as Element[];
       const MEDIA_TAGS = new Set(['img', 'video', 'canvas', 'svg', 'picture', 'iframe']);
       const CONTROL_TAGS = new Set([
         'button', 'a', 'input', 'select', 'textarea', 'label', 'summary',
@@ -658,7 +664,9 @@ export async function measureLayout(
       // `clip` do; a scroll container's overflow is reachable, so it is never cut-off text.
       // `crop` is read from the style; `clip` is decided after the walk, from the scroll
       // sizes read here and from how far the content the walk collected reaches past the
-      // box's LEFT and TOP edges — the two edges scrollWidth and scrollHeight never see.
+      // edges the scroll sizes never see — the scroll sizes reach only the edge the
+      // container scrolls towards, the right one left-to-right and the left one
+      // right-to-left, so the geometric pass covers the others.
       // The walk itself is the scan: it reaches through shadow roots and stops only at its
       // own limit, where the analysis says the audit was incomplete, so no clipping can
       // escape notice by sitting past a separate scan's cap or behind a shadow boundary.
@@ -666,8 +674,8 @@ export async function measureLayout(
       // nothing.
       const clipFacts: Array<
         | {
-            left: boolean;
-            top: boolean;
+            hidX: boolean;
+            hidY: boolean;
             scrollX: number;
             scrollY: number;
             ellipsis: boolean;
@@ -681,8 +689,8 @@ export async function measureLayout(
       ): {
         crop: { x: boolean; y: boolean };
         facts: {
-          left: boolean;
-          top: boolean;
+          hidX: boolean;
+          hidY: boolean;
           scrollX: number;
           scrollY: number;
           ellipsis: boolean;
@@ -695,8 +703,12 @@ export async function measureLayout(
         return {
           crop: { x: cropX, y: cropY },
           facts: {
-            left: style.overflowX === 'hidden' || style.overflowX === 'clip',
-            top: style.overflowY === 'hidden' || style.overflowY === 'clip',
+            // Overflow that hides outright cuts on BOTH edges of its axis; `auto` and
+            // `scroll` keep the far edge a scroll away — which edge is far is the
+            // direction's to say, so both are measured and the scroll size says which
+            // one was reachable.
+            hidX: style.overflowX === 'hidden' || style.overflowX === 'clip',
+            hidY: style.overflowY === 'hidden' || style.overflowY === 'clip',
             scrollX: Math.max(0, element.scrollWidth - element.clientWidth),
             scrollY: Math.max(0, element.scrollHeight - element.clientHeight),
             ellipsis: style.textOverflow.includes('ellipsis'),
@@ -737,19 +749,9 @@ export async function measureLayout(
       // travel with a finding, so the element is collected masked and the analysis keeps
       // its selector out of everything it records.
       const insideMask =
-        masks.length > 0
+        masked.length > 0
           ? (element: Element): boolean =>
-              composedAncestors(element).some((ancestor) =>
-                masks.some((selector) => {
-                  try {
-                    return ancestor.matches(selector);
-                  } catch {
-                    // A selector the page's CSS engine rejects names nothing; the run's own
-                    // screenshot would have said so already.
-                    return false;
-                  }
-                }),
-              )
+              composedAncestors(element).some((ancestor) => masked.includes(ancestor))
           : undefined;
 
       // Whether an element takes over the placement of a fixed-position descendant: a
@@ -780,6 +782,16 @@ export async function measureLayout(
       const layoutViewport = document.documentElement.clientWidth;
       const rtl =
         getComputedStyle(document.scrollingElement ?? document.documentElement).direction === 'rtl';
+      // Whether the viewport itself cuts the sideways edge instead of scrolling to it: the
+      // root's own `overflow-x`, or the body's once the root leaves its own visible — the
+      // pair that decides how the viewport scrolls.
+      const rootStyle = getComputedStyle(document.documentElement);
+      const bodyStyle = document.body ? getComputedStyle(document.body) : null;
+      const viewportClipsX =
+        rootStyle.overflowX !== 'visible' ||
+        (bodyStyle !== null &&
+          rootStyle.overflowX === 'visible' &&
+          bodyStyle.overflowX !== 'visible');
 
       const elements: MeasuredElement[] = [];
       let walked = 0;
@@ -922,10 +934,15 @@ export async function measureLayout(
         }
         // An element that establishes a containing block for positioned descendants — any
         // position besides static, or a transform-like property — hands them its own clip
-        // chain; a `display: contents` element generates no box to place anyone.
+        // chain; a `display: contents` element generates no box to place anyone. Every
+        // child it places, positioned or not, is clipped along the chain that reaches it
+        // through the element — never along the DOM chain that placed the element itself:
+        // an uncollected positioned wrapper must not hand a frame's scissors to content
+        // the frame does not place.
         if (style.display !== 'contents' && (position !== 'static' || holdsFixed(style))) {
           absForChildren =
             collectedIndex === undefined ? myClippers : [...myClippers, collectedIndex];
+          clippersForChildren = absForChildren;
         }
         // Light-DOM children first, then an open shadow root's — its content is laid out and
         // painted like any other, and the host is its ancestor for the pairing rules. A
@@ -954,20 +971,31 @@ export async function measureLayout(
         }
       }
 
-      // What each clipping box hides past its LEFT and TOP edges — the two edges the scroll
-      // sizes never see — decided here, from the content the walk itself collected and
-      // judged along the chain that actually clips it. Deriving it from the walk is what
-      // keeps the coverage honest: content behind a shadow boundary or past any separate
-      // scan's cap is the walk's to miss, and a walk that misses says so.
-      const hiddenPast = elements.map(() => ({ left: 0, top: 0 }));
+      // What each clipping box hides past the edges its scroll sizes cannot see, decided
+      // here from the content the walk itself collected and judged along the chain that
+      // actually clips it. Overflow that hides outright cuts both sideways edges, and the
+      // scroll sizes reach only the one the container scrolls towards — so a container
+      // laid out right-to-left hides content past its right edge unseen by any scroll
+      // size, and the geometric pass is what catches it. Deriving it from the walk is
+      // what keeps the coverage honest: content behind a shadow boundary or past any
+      // separate scan's cap is the walk's to miss, and a walk that misses says so.
+      const hiddenPast = elements.map(() => ({ left: 0, right: 0, top: 0 }));
       for (const element of elements) {
         for (const cropper of element.clippers ?? element.ancestors) {
           const facts = clipFacts[cropper];
           const clipping = elements[cropper];
           const past = hiddenPast[cropper];
           if (!facts || !clipping || !past) continue;
-          if (facts.left) past.left = Math.max(past.left, clipping.box.x - element.box.x);
-          if (facts.top) past.top = Math.max(past.top, clipping.box.y - element.box.y);
+          if (facts.hidX) {
+            past.left = Math.max(past.left, clipping.box.x - element.box.x);
+            past.right = Math.max(
+              past.right,
+              element.box.x + element.box.width - (clipping.box.x + clipping.box.width),
+            );
+          }
+          if (facts.hidY) {
+            past.top = Math.max(past.top, clipping.box.y - element.box.y);
+          }
         }
       }
       for (const [index, facts] of clipFacts.entries()) {
@@ -975,10 +1003,10 @@ export async function measureLayout(
         const past = hiddenPast[index];
         const element = elements[index];
         if (!past || !element) continue;
-        const hiddenX = Math.max(facts.scrollX, past.left);
+        const hiddenX = Math.max(facts.scrollX, past.left, past.right);
         const hiddenY = Math.max(facts.scrollY, past.top);
-        const clipsX = facts.left && hiddenX > 1;
-        const clipsY = facts.top && hiddenY > 1;
+        const clipsX = facts.hidX && hiddenX > 1;
+        const clipsY = facts.hidY && hiddenY > 1;
         if (clipsX || clipsY) {
           element.clip = {
             x: clipsX ? hiddenX : 0,
@@ -994,13 +1022,18 @@ export async function measureLayout(
         : document.documentElement.scrollWidth;
       return {
         elements,
-        page: { viewportWidth: layoutViewport, scrollWidth, direction: rtl ? ('rtl' as const) : ('ltr' as const) },
+        page: {
+          viewportWidth: layoutViewport,
+          scrollWidth,
+          direction: rtl ? ('rtl' as const) : ('ltr' as const),
+          ...(viewportClipsX ? { viewportClipsX: true as const } : {}),
+        },
         // A walk that stopped at its limit examined part of the page; the analysis says so
         // rather than letting a clean-looking half stand for the whole.
         ...(stack.length > 0 ? { truncated: true as const } : {}),
       };
     },
-    { roots: RENDER_ROOTS, limit: MAX_WALKED_ELEMENTS, textBoxLimit: MAX_TEXT_BOXES, masks },
+    { roots: RENDER_ROOTS, limit: MAX_WALKED_ELEMENTS, textBoxLimit: MAX_TEXT_BOXES, maskElements: masks },
   );
 }
 
