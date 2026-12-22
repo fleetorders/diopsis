@@ -481,4 +481,16 @@ describe('generateProject comparison', () => {
     assert.match(spec, /bytes\.equals\(baselineBytes\)/);
     assert.match(spec, /type: 'diopsis-timing'/);
   });
+
+  it('reports a photographed capture’s timing even when a retake’s load throws', async () => {
+    const { spec } = await planOf();
+    // The timing annotation is pushed in a finally that opens right after the first shot, so
+    // a retake that fails to load cannot skip it.
+    const firstShot = spec.indexOf('let matched = await shoot(');
+    const guard = spec.indexOf('try {', firstShot);
+    const retakeLoad = spec.indexOf('await openStory(page, url, plan.stabilize);', firstShot);
+    const timingPush = spec.indexOf("type: 'diopsis-timing'", firstShot);
+    assert.ok(firstShot > 0 && guard > firstShot && guard < retakeLoad, 'guard opens before the retake');
+    assert.match(spec.slice(retakeLoad, timingPush + 30), /\} finally \{\n\s+test\.info\(\)\.annotations\.push\(\{ type: 'diopsis-timing'/);
+  });
 });

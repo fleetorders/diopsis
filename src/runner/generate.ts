@@ -365,28 +365,33 @@ for (const capture of plan.captures) {
     // share the capture's timeout.
     const differences = [];
     let matched = await shoot(page, capture, compare, baselineBytes, timing);
-    while (matched !== true) {
-      differences.push(matched);
-      if (baseline === 'missing' || differences.length > plan.retakes) break;
-      const retaking = performance.now();
-      await openStory(page, url, plan.stabilize);
-      // A retake's phases are counted whole, under retake, not mixed into the first load's.
-      matched = await shoot(page, capture, compare, baselineBytes, { shot: 0, compare: 0 });
-      timing.retake = (timing.retake ?? 0) + Math.round(performance.now() - retaking);
-    }
-    if (differences.length > 0) {
-      test.info().annotations.push({
-        type: 'diopsis-compare',
-        description: JSON.stringify({ differences, matched: matched === true }),
-      });
-    }
-
-    // The accessibility audit: once per story and mode, on the capture the plan marked —
-    // its first width, never an interaction state — and strictly after the screenshot, so
-    // nothing it does can touch the pixels the comparison just judged. The findings ride
-    // the result as an annotation; in 'fail' mode a new finding fails the capture like a
-    // change: the page's own verdict is already recorded.
+    // Photographed from here on: whatever fails after this point, a retake's load or the
+    // audit, the capture still reports where its time went.
     try {
+      while (matched !== true) {
+        differences.push(matched);
+        if (baseline === 'missing' || differences.length > plan.retakes) break;
+        const retaking = performance.now();
+        try {
+          await openStory(page, url, plan.stabilize);
+          // A retake's phases are counted whole, under retake, not mixed into the first load's.
+          matched = await shoot(page, capture, compare, baselineBytes, { shot: 0, compare: 0 });
+        } finally {
+          timing.retake = (timing.retake ?? 0) + Math.round(performance.now() - retaking);
+        }
+      }
+      if (differences.length > 0) {
+        test.info().annotations.push({
+          type: 'diopsis-compare',
+          description: JSON.stringify({ differences, matched: matched === true }),
+        });
+      }
+
+      // The accessibility audit: once per story and mode, on the capture the plan marked —
+      // its first width, never an interaction state — and strictly after the screenshot, so
+      // nothing it does can touch the pixels the comparison just judged. The findings ride
+      // the result as an annotation; in 'fail' mode a new finding fails the capture like a
+      // change: the page's own verdict is already recorded.
       if (capture.a11y && plan.accessibility !== 'off' && axeSource) {
         const auditing = performance.now();
         const violations = await auditAccessibility(page, axeSource);

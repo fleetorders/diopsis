@@ -84,6 +84,66 @@ describe('machineLimits', () => {
     assert.equal(machineLimits(probe({ constrainedMemory: () => 2 * GiB })).memory, 2 * GiB);
     assert.equal(machineLimits(probe({ constrainedMemory: () => 0 })).memory, 24 * GiB);
   });
+
+  it('reads the limits of the process’s own cgroup below the mount, not the mount alone', () => {
+    // No cgroup namespace: the mount is the whole tree, and this process sits in a scope.
+    const limits = machineLimits(
+      probe({
+        files: {
+          '/proc/self/cgroup': '0::/user.slice/review.scope\n',
+          '/sys/fs/cgroup/user.slice/review.scope/cpu.max': '200000 100000',
+          '/sys/fs/cgroup/user.slice/review.scope/memory.max': `${3 * GiB}`,
+        },
+      }),
+    );
+    assert.equal(limits.cpus, 2);
+    assert.equal(limits.memory, 3 * GiB);
+  });
+
+  it('keeps the tightest limit on the cgroup or any ancestor', () => {
+    const limits = machineLimits(
+      probe({
+        files: {
+          '/proc/self/cgroup': '0::/ci.slice/job.scope',
+          '/sys/fs/cgroup/ci.slice/job.scope/cpu.max': 'max 100000',
+          '/sys/fs/cgroup/ci.slice/cpu.max': '300000 100000',
+          '/sys/fs/cgroup/cpu.max': '800000 100000',
+          '/sys/fs/cgroup/ci.slice/job.scope/memory.max': `${8 * GiB}`,
+          '/sys/fs/cgroup/ci.slice/memory.max': `${5 * GiB}`,
+        },
+      }),
+    );
+    assert.equal(limits.cpus, 3);
+    assert.equal(limits.memory, 5 * GiB);
+  });
+
+  it('follows a cgroup v1 controller’s own path the same way', () => {
+    const limits = machineLimits(
+      probe({
+        files: {
+          '/proc/self/cgroup': '4:memory:/build\n3:cpu,cpuacct:/build\n',
+          '/sys/fs/cgroup/cpu,cpuacct/build/cpu.cfs_quota_us': '200000',
+          '/sys/fs/cgroup/cpu,cpuacct/build/cpu.cfs_period_us': '100000',
+          '/sys/fs/cgroup/memory/build/memory.limit_in_bytes': `${2 * GiB}`,
+        },
+      }),
+    );
+    assert.equal(limits.cpus, 2);
+    assert.equal(limits.memory, 2 * GiB);
+  });
+
+  it('reads only the mount when the process’s cgroup path climbs out of it', () => {
+    const limits = machineLimits(
+      probe({
+        files: {
+          '/proc/self/cgroup': '0::/../elsewhere',
+          '/sys/fs/cgroup/../elsewhere/cpu.max': '100000 100000',
+          '/sys/fs/cgroup/cpu.max': '400000 100000',
+        },
+      }),
+    );
+    assert.equal(limits.cpus, 4);
+  });
 });
 
 describe('chooseWorkers', () => {

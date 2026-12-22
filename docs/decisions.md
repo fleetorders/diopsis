@@ -763,7 +763,8 @@ the shape to restore, not the symlink.
 the preview's scripts once and reuses them for every capture after. Each capture is
 photographed once and its PNG bytes compared with its baseline's before any pixel comparison:
 equal bytes are an unchanged capture, and Playwright's comparator runs only when they differ.
-Every photographed capture records in `summary.json` where its time went, as `timing`: load,
+A capture with no baseline has no bytes to compare and goes straight to the comparator, which
+writes it. Every photographed capture records in `summary.json` where its time went, as `timing`: load,
 settle, shot and compare, plus retakes and the accessibility audit when they happen.
 
 **Why:** on a machine with few CPUs a capture is CPU work, and two parts of it repeated work
@@ -813,8 +814,9 @@ audit keeps no run image, since the images on disk are an earlier load's.
 
 **Decision:** Unless the config sets `workers`, a run starts one worker per CPU the process may
 use, no more than its memory holds at 1.5 GiB each, and at least one. The CPUs are the
-process's affinity (where Node reports it, from 18.14) and any cgroup CPU quota, rounded down;
-the memory is a cgroup limit when one is set, else the machine's. A configured percentage is
+process's affinity (where Node reports it, from 18.14) and the tightest CPU quota on its own
+cgroup or any ancestor, rounded down; the memory is the tightest cgroup limit read the same way
+when one is set, else the machine's. A configured percentage is
 taken of the same CPU count. The run header prints the count and why, and `doctor` reports it
 and warns when a configured count exceeds the CPUs. `--workers` passed through to Playwright still decides.
 

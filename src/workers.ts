@@ -52,35 +52,79 @@ const systemProbe: MachineProbe = {
 };
 
 /**
- * A container's CPU quota, in whole CPUs: cgroup v2 writes `<quota> <period>` (or `max`),
- * v1 splits the two across files with -1 for none. Fractions round down — a process with 1.5
- * CPUs of quota keeps one worker busy, not two — and never below one.
+ * The cgroups this process sits in, as `/proc/self/cgroup` names them: the v2 path, and the v1
+ * path of each controller. A container with its own cgroup namespace sees itself at `/`.
  */
-function quotaCpus(probe: MachineProbe): number | undefined {
-  const v2 = probe.read('/sys/fs/cgroup/cpu.max')?.trim().split(/\s+/);
-  if (v2 && v2[0] !== undefined && v2[0] !== 'max') {
-    const quota = Number(v2[0]);
-    const period = Number(v2[1] ?? 100_000);
-    if (quota > 0 && period > 0) return Math.max(1, Math.floor(quota / period));
+function ownCgroups(probe: MachineProbe): { v2?: string; v1: Map<string, string> } {
+  const own: { v2?: string; v1: Map<string, string> } = { v1: new Map() };
+  for (const line of (probe.read('/proc/self/cgroup') ?? '').split('\n')) {
+    const match = /^\d+:([^:]*):(\/.*)$/.exec(line.trim());
+    if (!match) continue;
+    const [, controllers = '', cgroup = '/'] = match;
+    if (controllers === '') own.v2 = cgroup;
+    else for (const controller of controllers.split(',')) own.v1.set(controller, cgroup);
   }
-  for (const dir of ['/sys/fs/cgroup/cpu', '/sys/fs/cgroup/cpu,cpuacct']) {
-    const quota = Number(probe.read(`${dir}/cpu.cfs_quota_us`)?.trim());
-    const period = Number(probe.read(`${dir}/cpu.cfs_period_us`)?.trim());
-    if (quota > 0 && period > 0) return Math.max(1, Math.floor(quota / period));
-  }
-  return undefined;
+  return own;
 }
 
-/** A container's memory limit in bytes, read the same two ways; an unset limit reads as none. */
-function cgroupMemory(probe: MachineProbe): number | undefined {
-  for (const file of [
-    '/sys/fs/cgroup/memory.max',
-    '/sys/fs/cgroup/memory/memory.limit_in_bytes',
-  ]) {
-    const value = Number(probe.read(file)?.trim());
-    if (Number.isFinite(value) && value > 0) return value;
+/**
+ * The folders a limit on this process can sit in: its own cgroup under the mount, then each
+ * ancestor up to the mount itself. A limit set on a parent applies to every group below it, and
+ * the mount alone is all a container with its own cgroup namespace has.
+ */
+function cgroupChain(mount: string, cgroup: string | undefined): string[] {
+  const parts = (cgroup ?? '/').split('/').filter((part) => part !== '' && part !== '.');
+  if (parts.includes('..')) return [mount];
+  const chain: string[] = [];
+  for (let depth = parts.length; depth >= 0; depth -= 1) {
+    chain.push([mount, ...parts.slice(0, depth)].join('/'));
   }
-  return undefined;
+  return chain;
+}
+
+/** The smallest of the values found, or undefined when none was. */
+function lowest(values: (number | undefined)[]): number | undefined {
+  const found = values.filter((value): value is number => value !== undefined);
+  return found.length > 0 ? Math.min(...found) : undefined;
+}
+
+/**
+ * A CPU quota on this process, in whole CPUs: cgroup v2 writes `<quota> <period>` (or `max`),
+ * v1 splits the two across files with -1 for none. The tightest quota on the process's cgroup
+ * or any ancestor applies. Fractions round down — a process with 1.5 CPUs of quota keeps one
+ * worker busy, not two — and never below one.
+ */
+function quotaCpus(probe: MachineProbe): number | undefined {
+  const own = ownCgroups(probe);
+  const v2 = cgroupChain('/sys/fs/cgroup', own.v2).map((dir) => {
+    const [quota, period = '100000'] = probe.read(`${dir}/cpu.max`)?.trim().split(/\s+/) ?? [];
+    if (quota === undefined || quota === 'max') return undefined;
+    return Number(quota) > 0 && Number(period) > 0 ? Number(quota) / Number(period) : undefined;
+  });
+  const v1 = ['/sys/fs/cgroup/cpu', '/sys/fs/cgroup/cpu,cpuacct'].flatMap((mount) =>
+    cgroupChain(mount, own.v1.get('cpu')).map((dir) => {
+      const quota = Number(probe.read(`${dir}/cpu.cfs_quota_us`)?.trim());
+      const period = Number(probe.read(`${dir}/cpu.cfs_period_us`)?.trim());
+      return quota > 0 && period > 0 ? quota / period : undefined;
+    }),
+  );
+  const cpus = lowest([...v2, ...v1]);
+  return cpus === undefined ? undefined : Math.max(1, Math.floor(cpus));
+}
+
+/** A memory limit on this process in bytes, read the same two ways; unset reads as none. */
+function cgroupMemory(probe: MachineProbe): number | undefined {
+  const own = ownCgroups(probe);
+  const read = (file: string): number | undefined => {
+    const value = Number(probe.read(file)?.trim());
+    return Number.isFinite(value) && value > 0 ? value : undefined;
+  };
+  return lowest([
+    ...cgroupChain('/sys/fs/cgroup', own.v2).map((dir) => read(`${dir}/memory.max`)),
+    ...cgroupChain('/sys/fs/cgroup/memory', own.v1.get('memory')).map((dir) =>
+      read(`${dir}/memory.limit_in_bytes`),
+    ),
+  ]);
 }
 
 /**
