@@ -64,6 +64,7 @@ dashboard, or an agent wiring Diopsis into something else reads this, not the te
 | `createdAt` | ISO-8601 string | When the run started |
 | `platform` / `arch` | string | The `process.platform` and `process.arch` that produced the run — the same pair in every `snapshotPath` |
 | `mode` | `"run"` \| `"update"` | Whether baselines were verified or regenerated |
+| `unreadable` | `true` | Present only when some results could not be read: those captures are missing from this file, and the run failed |
 | `snapshotDir` | string | The configured baseline directory, as written |
 | `totals` | object | Counts per status, plus `captures` and the distinct `stories` behind them |
 | `changedStories` | string[] | Story ids with at least one capture needing review, sorted. Usually all a bot needs |

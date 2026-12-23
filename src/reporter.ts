@@ -224,7 +224,7 @@ function notRunCapture(planned: PlannedCapture): CaptureResult {
 export default class DiopsisReporter implements Reporter {
   private readonly options: DiopsisReporterOptions;
   private readonly results = new Map<string, CaptureResult>();
-  /** Set when a result arrived without annotations, so no verdict of the run can be trusted. */
+  /** Set when a result arrived without the records it is judged by, so the run cannot be trusted. */
   private unreadable = false;
   /**
    * First attempt per capture, keyed by title. A retry re-takes the capture from a fresh
@@ -295,6 +295,13 @@ export default class DiopsisReporter implements Reporter {
     // Playwright before 1.52 gives a result no annotations of its own, and a capture that
     // differed passed its test with the difference recorded only there: unread, it would pass.
     if (!Array.isArray(result.annotations)) {
+      this.unreadable = true;
+      return;
+    }
+
+    // An update passes whatever it writes: without the spec's record of what that was, the
+    // capture would read as unchanged.
+    if (this.options.mode === 'update' && result.status === 'passed' && !writtenOf(result)) {
       this.unreadable = true;
       return;
     }
@@ -465,6 +472,7 @@ export default class DiopsisReporter implements Reporter {
       ...(this.options.shard ? { shard: this.options.shard } : {}),
       ...(this.options.acceptFrom ? { acceptFrom: this.options.acceptFrom } : {}),
       ...(interrupted ? { interrupted: true } : {}),
+      ...(this.unreadable ? { unreadable: true } : {}),
       snapshotDir: this.options.snapshotDir,
       totals: {
         ...totalsFor(ordered),
@@ -484,8 +492,8 @@ export default class DiopsisReporter implements Reporter {
       (summary.mode === 'run' && runResult.status === 'passed' && summary.changedStories.length > 0);
     if (this.unreadable) {
       process.stderr.write(
-        'Playwright gave the reporter test results without annotations, so no capture could be ' +
-          'judged. Diopsis needs @playwright/test 1.52 or later.\n',
+        'Some test results reached the reporter without the annotations Diopsis judges them by, ' +
+          'so those captures are missing from the report. Diopsis needs @playwright/test 1.52 or later.\n',
       );
     }
 

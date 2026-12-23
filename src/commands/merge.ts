@@ -324,6 +324,7 @@ export async function mergeCommand(options: MergeOptions): Promise<number> {
     arch: first.summary.arch,
     mode: first.summary.mode,
     ...(shards.some((shard) => shard.summary.interrupted) ? { interrupted: true } : {}),
+    ...(shards.some((shard) => shard.summary.unreadable) ? { unreadable: true } : {}),
     // A merged run is accepted from where it was merged; the plain output directory holds
     // either nothing or some other run.
     acceptFrom: `${config.outputDir.replace(/\/+$/, '')}/merged`,
@@ -404,5 +405,5 @@ export async function mergeCommand(options: MergeOptions): Promise<number> {
 
   // The verdict an unsharded run of the same plan would have given: review work or a
   // failure fails the merge; everything passing passes it.
-  return captures.some((capture) => needsReview(capture.status, summary.mode)) ? 1 : 0;
+  return summary.unreadable || captures.some((capture) => needsReview(capture.status, summary.mode)) ? 1 : 0;
 }

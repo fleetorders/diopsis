@@ -146,6 +146,11 @@ export interface RunSummary {
   mergeBase?: string;
   /** Present (true) only when the Playwright run ended interrupted. */
   interrupted?: boolean;
+  /**
+   * Present (true) only when some results could not be read: those captures are missing from
+   * this summary, and the run failed.
+   */
+  unreadable?: boolean;
   snapshotDir: string;
   /**
    * Directory `accept` should read this run from, when it does not sit in the output

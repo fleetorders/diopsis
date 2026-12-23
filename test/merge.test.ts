@@ -109,6 +109,18 @@ async function mergedSummary(root: string): Promise<RunSummary> {
 }
 
 describe('mergeCommand', () => {
+  it('fails a merge when a shard could not read its results, and carries the mark', async () => {
+    const root = await project([
+      { shard: { index: 1, total: 2 }, captures: [capture({})], summary: { unreadable: true } },
+      {
+        shard: { index: 2, total: 2 },
+        captures: [capture({ storyId: 'b--two', snapshotPath: 'b--two/320w-linux-x64.png' })],
+      },
+    ]);
+    assert.equal((await runMerge(root)).code, 1);
+    assert.equal((await mergedSummary(root)).unreadable, true);
+  });
+
   it('passes merged update shards, whose new and rewritten baselines are already written', async () => {
     const root = await project([
       { shard: { index: 1, total: 2 }, captures: [capture({ status: 'new' })], summary: { mode: 'update' } },

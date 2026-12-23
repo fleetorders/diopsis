@@ -946,10 +946,27 @@ describe('DiopsisReporter recorded differences', () => {
     const { reporter } = await setup(stories, 0, { mode: 'update' });
     let status: unknown;
     await withCapturedStdout(async () => {
-      reporter.onTestEnd(testTitled('a--one @320'), recorded([pixels(5)], false));
+      reporter.onTestEnd(testTitled('a--one @320'), result({ status: 'passed', annotations: [{ type: 'diopsis-written', description: 'changed' }] }));
       status = await reporter.onEnd({ status: 'passed' } as FullResult);
     });
     assert.equal(status, undefined);
+  });
+
+  it('fails an update whose record of what it wrote is missing or garbled, and says so in the summary', async () => {
+    const { reporter, outputDir } = await setup(stories, 0, { mode: 'update' });
+    let status: unknown;
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(testTitled('a--one @320'), result({ status: 'passed' }));
+      reporter.onTestEnd(
+        testTitled('b--two @320'),
+        result({ status: 'passed', annotations: [{ type: 'diopsis-written', description: 'garbled' }] }),
+      );
+      status = await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+    assert.deepEqual(status, { status: 'failed' });
+    const summary = await summaryAt(outputDir);
+    assert.equal(summary.unreadable, true);
+    assert.equal(summary.totals.unchanged, 0);
   });
 
   it('counts what an update wrote, not every passing capture as unchanged', async () => {
