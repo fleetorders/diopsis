@@ -195,12 +195,12 @@ export function chooseWorkers(
   return { workers: limits.cpus, reason: `${cpuCount(limits.cpus)} available${host}` };
 }
 
-/** Whether Playwright arguments passed through after `--` already set the worker count. */
 /** Whether Playwright's `--debug`, which runs one worker whatever else is set, was passed through. */
 export function passthroughDebugs(args: readonly string[] | undefined): boolean {
   return (args ?? []).includes('--debug') && !(args ?? []).includes('--ui');
 }
 
+/** Whether Playwright arguments passed through after `--` already set the worker count. */
 export function passthroughSetsWorkers(args: readonly string[] | undefined): boolean {
   return (args ?? []).some((arg) => /^(--workers(=|$)|-j(\d|$))/.test(arg));
 }
