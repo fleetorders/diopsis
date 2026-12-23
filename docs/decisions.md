@@ -808,7 +808,10 @@ still restarts its worker. A capture's retakes share its timeout. A run with onl
 and unstable captures exits 0, and one with anything to review exits 1. The reporter
 carries that exit code, so `run` refuses a `--reporter` passed through to Playwright, which
 would replace it. A capture that matched on a later load and then failed its accessibility
-audit keeps no run image, since the images on disk are an earlier load's.
+audit keeps no run image, since the images on disk are an earlier load's. The difference is
+recorded in the result's own annotations, which Playwright hands a reporter from 1.52, so 1.52 is
+the oldest Playwright a run accepts; a result that arrives without them, or a report that cannot
+be written, fails the run rather than letting it pass unread.
 
 ## D-052 — Workers come from what the process may use
 

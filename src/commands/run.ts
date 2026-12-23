@@ -20,11 +20,11 @@ import {
 import { renderReport } from '../report/html.ts';
 import { totalsFor, type CarriedCapture, type RunSummary } from '../report/summary.ts';
 import { distRoot, generateProject, projectDir } from '../runner/generate.ts';
-import { runPlaywright } from '../runner/execute.ts';
+import { installedPlaywright, MIN_PLAYWRIGHT, olderThan, runPlaywright } from '../runner/execute.ts';
 import { serveStatic } from '../server.ts';
 import { readStoryIndex, type StoryEntry } from '../story-index.ts';
 import { displayPath } from '../paths.ts';
-import { chooseWorkers, machineLimits, passthroughSetsWorkers } from '../workers.ts';
+import { chooseWorkers, machineLimits, passthroughDebugs, passthroughSetsWorkers } from '../workers.ts';
 
 export interface RunOptions {
   root: string;
@@ -370,6 +370,18 @@ export async function runCommand(options: RunOptions): Promise<number> {
     return 1;
   }
 
+  // An older Playwright hands the reporter no per-attempt annotations, so a capture that
+  // differs would pass unseen; refused here rather than discovered as a green run.
+  const playwright = installedPlaywright(options.root);
+  if (playwright && olderThan(playwright, MIN_PLAYWRIGHT)) {
+    process.stderr.write(
+      `@playwright/test ${playwright} is older than ${MIN_PLAYWRIGHT}, the first version whose ` +
+        `test results carry the annotations Diopsis reads. Upgrade it: ` +
+        `npm install -D @playwright/test@latest\n`,
+    );
+    return 1;
+  }
+
   const { config, filepath } = await loadConfig(options.root);
   const storybookDir = path.resolve(options.root, config.storybookDir);
 
@@ -560,9 +572,11 @@ export async function runCommand(options: RunOptions): Promise<number> {
   // Sized from what this process may use, not the host's CPU count (docs/decisions.md, D-052);
   // a --workers passed through to Playwright still overrides it there, and the header says so.
   const workerChoice = chooseWorkers(config.workers, machineLimits());
-  const workersLine = passthroughSetsWorkers(options.passthrough)
-    ? 'set by --workers'
-    : `${workerChoice.workers} (${workerChoice.reason})`;
+  const workersLine = passthroughDebugs(options.passthrough)
+    ? '1 (--debug runs one worker)'
+    : passthroughSetsWorkers(options.passthrough)
+      ? 'set by --workers'
+      : `${workerChoice.workers} (${workerChoice.reason})`;
 
   // Captures, not stories: a viewport matrix multiplies, and every cost that matters —
   // runtime, repository weight, review effort — scales with captures (docs/decisions.md, D-046).
