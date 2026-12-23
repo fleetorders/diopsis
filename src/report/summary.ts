@@ -176,15 +176,21 @@ export interface RunSummary {
   carried?: CarriedCapture[];
 }
 
-// A deleted baseline needs a reviewer's eye as much as an added one; only the diff report
-// produces the status, so a run's counts are untouched by its presence here.
-const REVIEWABLE: ReadonlySet<CaptureStatus> = new Set<CaptureStatus>([
+/**
+ * The statuses a reviewer has to look at, in one list: the commands ask it through
+ * `needsReview`, and the report embeds it for its filters. A deleted baseline needs a
+ * reviewer's eye as much as an added one; only the diff report produces that status, so a
+ * run's counts are untouched by its presence here.
+ */
+export const REVIEWABLE_STATUSES: readonly CaptureStatus[] = [
   'changed',
   'new',
   'removed',
   'render-failed',
   'failed',
-]);
+];
+
+const REVIEWABLE: ReadonlySet<CaptureStatus> = new Set(REVIEWABLE_STATUSES);
 
 export function needsReview(status: CaptureStatus): boolean {
   return REVIEWABLE.has(status);

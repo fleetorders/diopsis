@@ -36,7 +36,7 @@ describe('the report’s review filter', () => {
 
     // Every status the commands send to a reviewer, and nothing else.
     assert.deepEqual(payloadOf(html).reviewable, REVIEWABLE_STATUSES);
-    assert.ok(REVIEWABLE_STATUSES.every(needsReview));
+    assert.ok(REVIEWABLE_STATUSES.every((status) => needsReview(status)));
     // The script keeps no list of its own, which could drift from the verdicts it filters.
     assert.match(html, /const REVIEW = new Set\(data\.reviewable\);/);
   });
