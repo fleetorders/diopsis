@@ -1018,6 +1018,49 @@ describe('DiopsisReporter recorded differences', () => {
     assert.deepEqual(capture?.regions, [{ x: 4, y: 3, width: 6, height: 2, pixels: 12 }]);
   });
 
+  it('fails the run when results carry no annotations, as Playwright before 1.52 sends them', async () => {
+    const { reporter } = await setup(stories, 0);
+    let status: unknown;
+    const { value: _ } = await withCapturedStdout(async () => {
+      const stderr = process.stderr.write;
+      process.stderr.write = (() => true) as typeof stderr;
+      try {
+        // The shape Playwright 1.50 and 1.51 hand a reporter: no `annotations` on the result,
+        // so a capture whose difference was recorded there passed its test unseen.
+        const bare = { ...result({ status: 'passed' }) } as Partial<TestResult>;
+        delete bare.annotations;
+        reporter.onTestEnd(testTitled('a--one @320'), bare as TestResult);
+        status = await reporter.onEnd({ status: 'passed' } as FullResult);
+      } finally {
+        process.stderr.write = stderr;
+      }
+    });
+    assert.deepEqual(status, { status: 'failed' });
+  });
+
+  it('keeps a changed run failed when the report cannot be written', async () => {
+    const { reporter, outputDir } = await setup(stories, 1);
+    // A folder where the summary file goes makes its write fail.
+    await mkdir(path.join(outputDir, 'summary.json'), { recursive: true });
+    let status: unknown;
+    let err = '';
+    await withCapturedStdout(async () => {
+      const stderr = process.stderr.write;
+      process.stderr.write = ((chunk: unknown) => {
+        err += String(chunk);
+        return true;
+      }) as typeof stderr;
+      try {
+        reporter.onTestEnd(testTitled('a--one @320'), recorded([pixels(12)], false));
+        status = await reporter.onEnd({ status: 'passed' } as FullResult);
+      } finally {
+        process.stderr.write = stderr;
+      }
+    });
+    assert.deepEqual(status, { status: 'failed' });
+    assert.match(err, /Could not write the report/);
+  });
+
   it('carries the timing the spec measured, whole milliseconds per phase', async () => {
     const { reporter, outputDir } = await setup();
     await withCapturedStdout(async () => {

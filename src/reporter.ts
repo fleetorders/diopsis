@@ -216,6 +216,8 @@ function notRunCapture(planned: PlannedCapture): CaptureResult {
 export default class DiopsisReporter implements Reporter {
   private readonly options: DiopsisReporterOptions;
   private readonly results = new Map<string, CaptureResult>();
+  /** Set when a result arrived without annotations, so no verdict of the run can be trusted. */
+  private unreadable = false;
   /**
    * First attempt per capture, keyed by title. A retry re-takes the capture from a fresh
    * page — flake that survives stabilization lives between page loads — so what the first
@@ -281,6 +283,13 @@ export default class DiopsisReporter implements Reporter {
   onTestEnd(test: TestCase, result: TestResult): void {
     const planned = this.planByTitle?.get(test.title);
     if (!planned) return;
+
+    // Playwright before 1.52 gives a result no annotations of its own, and a capture that
+    // differed passed its test with the difference recorded only there: unread, it would pass.
+    if (!Array.isArray(result.annotations)) {
+      this.unreadable = true;
+      return;
+    }
 
     // An interrupted or skipped test compared nothing at all; recording it as a plain
     // failure with no text is how an aborted run looks like a small, clean one.
@@ -458,12 +467,31 @@ export default class DiopsisReporter implements Reporter {
       ...(this.options.carried ? { carried: this.options.carried } : {}),
     };
 
-    await mkdir(this.options.outputDir, { recursive: true });
-    const summaryPath = path.join(this.options.outputDir, 'summary.json');
-    await writeFile(summaryPath, `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
+    // A capture that differs passed its test (docs/decisions.md, D-051), so the run's verdict
+    // is the reporter's to give, and it is settled before anything can fail: a run with
+    // anything to review fails, as does one whose results could not be read or written.
+    const failing =
+      this.unreadable ||
+      (summary.mode === 'run' && runResult.status === 'passed' && summary.changedStories.length > 0);
+    if (this.unreadable) {
+      process.stderr.write(
+        'Playwright gave the reporter test results without annotations, so no capture could be ' +
+          'judged. Diopsis needs @playwright/test 1.52 or later.\n',
+      );
+    }
 
+    const summaryPath = path.join(this.options.outputDir, 'summary.json');
     const reportPath = path.join(this.options.outputDir, 'report.html');
-    await writeFile(reportPath, await renderReport(summary, this.options.outputDir), 'utf8');
+    try {
+      await mkdir(this.options.outputDir, { recursive: true });
+      await writeFile(summaryPath, `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
+      await writeFile(reportPath, await renderReport(summary, this.options.outputDir), 'utf8');
+    } catch (error) {
+      process.stderr.write(
+        `Could not write the report: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+      return { status: 'failed' };
+    }
 
     const { totals } = summary;
     // Relative to where the command was run: an absolute path is noise to a reader and
@@ -564,11 +592,6 @@ export default class DiopsisReporter implements Reporter {
     lines.push('');
     process.stdout.write(lines.join('\n'));
 
-    // A capture that differs passed its test (docs/decisions.md, D-051), so the run's verdict
-    // is the reporter's to give: a run with anything to review fails, as it always has.
-    if (summary.mode === 'run' && runResult.status === 'passed' && summary.changedStories.length > 0) {
-      return { status: 'failed' };
-    }
-    return undefined;
+    return failing ? { status: 'failed' } : undefined;
   }
 }

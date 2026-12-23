@@ -5,6 +5,7 @@ import {
   chooseWorkers,
   machineLimits,
   MEMORY_PER_WORKER,
+  passthroughDebugs,
   passthroughSetsWorkers,
   type MachineProbe,
 } from '../src/workers.ts';
@@ -192,5 +193,14 @@ describe('passthroughSetsWorkers', () => {
   it('ignores everything else', () => {
     assert.equal(passthroughSetsWorkers(undefined), false);
     assert.equal(passthroughSetsWorkers(['--headed', '--workers-file=x', '-x']), false);
+  });
+});
+
+describe('passthroughDebugs', () => {
+  it('sees Playwright’s --debug, which runs one worker, but not under --ui', () => {
+    assert.equal(passthroughDebugs(['--debug']), true);
+    assert.equal(passthroughDebugs(['--debug', '--ui']), false);
+    assert.equal(passthroughDebugs(['--workers=4']), false);
+    assert.equal(passthroughDebugs(undefined), false);
   });
 });
