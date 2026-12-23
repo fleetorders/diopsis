@@ -1288,6 +1288,29 @@ check('a share with no size to compute from is left out',
   ghostBar.includes('px differ') && !ghostBar.includes('%'));
 await page.close();
 
+// An update that wrote one width of a story and failed another: what it wrote needs no review,
+// so the failure has to be what the story shows.
+const mixedSummary = {
+  ...summary,
+  mode: 'update',
+  captures: [
+    capture({ t: 'Mixed', n: 'Widths', id: 'mixed--widths', w: 320, s: 'new' }),
+    capture({ t: 'Mixed', n: 'Widths', id: 'mixed--widths', w: 1280, s: 'failed', err: 'Error: page crashed' }),
+  ],
+  totals: { ...summary.totals, stories: 1, captures: 2, unchanged: 0, changed: 0, new: 1,
+    renderFailed: 0, failed: 1 },
+  changedStories: ['mixed--widths'],
+};
+await writeFile(path.join(work, 'mixed.html'), await renderReport(mixedSummary, work));
+page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+page.on('pageerror', (e) => crashes.push(String(e)));
+await page.goto('file://' + path.join(work, 'mixed.html'));
+check('a story with a failure beside a written baseline opens',
+  await page.locator('#story-mixed--widths').evaluate((el) => el.open));
+check('its badge names the failure, not the baseline that was written',
+  (await page.locator('#story-mixed--widths > summary .badge').textContent()) === 'Failed');
+await page.close();
+
 await browser.close();
 await rm(work, { recursive: true, force: true });
 

@@ -1297,7 +1297,10 @@ function buildAll() {
   });
 
   for (const [storyId, captures] of stories) {
-    const worst = order.find(s => captures.some(c => c.status === s)) || 'unchanged';
+    // A status that needs review speaks for the story before one that does not: an update that
+    // wrote one width and failed another shows the failure.
+    const has = (s) => captures.some(c => c.status === s);
+    const worst = order.find(s => REVIEW.has(s) && has(s)) || order.find(has) || 'unchanged';
     const det = document.createElement('details');
     det.className = 'story';
     det.id = 'story-' + storyId;
