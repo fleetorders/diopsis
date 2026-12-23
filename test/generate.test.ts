@@ -482,15 +482,27 @@ describe('generateProject comparison', () => {
     assert.match(spec, /type: 'diopsis-timing'/);
   });
 
-  it('reports a photographed capture’s timing even when a retake’s load throws', async () => {
+  it('records the differences that triggered a retake, and the timing, whatever fails after the shot', async () => {
     const { spec } = await planOf();
-    // The timing annotation is pushed in a finally that opens right after the first shot, so
-    // a retake that fails to load cannot skip it.
-    const firstShot = spec.indexOf('let matched = await shoot(');
-    const guard = spec.indexOf('try {', firstShot);
+    // The guard opens before the first shot, so a shot that fails still reports the load
+    // behind it; both records ride the guard's finally, so a retake that fails to load
+    // cannot drop the differences that caused it.
+    const firstShot = spec.indexOf('matched = await shoot(');
+    const guard = spec.lastIndexOf('try {', firstShot);
     const retakeLoad = spec.indexOf('await openStory(page, url, plan.stabilize);', firstShot);
-    const timingPush = spec.indexOf("type: 'diopsis-timing'", firstShot);
-    assert.ok(firstShot > 0 && guard > firstShot && guard < retakeLoad, 'guard opens before the retake');
-    assert.match(spec.slice(retakeLoad, timingPush + 30), /\} finally \{\n\s+test\.info\(\)\.annotations\.push\(\{ type: 'diopsis-timing'/);
+    const audit = spec.indexOf("type: 'diopsis-a11y'", firstShot);
+    const guardExit = spec.indexOf('} finally {', audit);
+    const compare = spec.indexOf("type: 'diopsis-compare'", guardExit);
+    const timing = spec.indexOf("type: 'diopsis-timing'", guardExit);
+    assert.ok(firstShot > 0 && guard > 0 && guard < firstShot, 'guard opens before the first shot');
+    assert.ok(retakeLoad > firstShot, 'the retake load follows the first shot');
+    assert.ok(guardExit > retakeLoad, 'the guard closes after the retake');
+    assert.ok(compare > guardExit, 'the compare record rides the guard');
+    assert.ok(timing > compare, 'the timing record rides the guard after the compare');
+    // The record is guarded by what triggered it, not pushed unconditionally.
+    assert.match(
+      spec.slice(guardExit, compare),
+      /if \(differences\.length > 0\) \{\s*\n\s*test\.info\(\)\.annotations\.push\(/,
+    );
   });
 });

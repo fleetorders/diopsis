@@ -291,8 +291,8 @@ export default class DiopsisReporter implements Reporter {
 
     // A capture that differed passed its test with the differences recorded; the last load
     // decides it, and an earlier load that differed is what makes a match unstable. The
-    // record stands when something after the comparison failed the test, such as the
-    // accessibility audit; any other result is read from the test itself.
+    // record stands when something after the comparison failed the test, such as a retake's
+    // load or the accessibility audit; any other result is read from the test itself.
     const recorded = differencesOf(result);
     const baseline = baselineOf(result);
     const differed = (message: string): ReturnType<typeof classify> =>

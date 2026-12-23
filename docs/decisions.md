@@ -764,8 +764,10 @@ the preview's scripts once and reuses them for every capture after. Each capture
 photographed once and its PNG bytes compared with its baseline's before any pixel comparison:
 equal bytes are an unchanged capture, and Playwright's comparator runs only when they differ.
 A capture with no baseline has no bytes to compare and goes straight to the comparator, which
-writes it. Every photographed capture records in `summary.json` where its time went, as `timing`: load,
-settle, shot and compare, plus retakes and the accessibility audit when they happen.
+writes the missing baseline. Every capture that loaded records in `summary.json` where its time
+went, as `timing`: load, settle, shot and compare, plus retakes and the accessibility audit when
+they happen — and the phases already measured still ride when a later one fails, be it the shot
+itself, a retake's load or the audit.
 
 **Why:** on a machine with few CPUs a capture is CPU work, and two parts of it repeated work
 whose result could not change. The build cannot change during a run, yet with `no-store`
@@ -790,9 +792,11 @@ written by another browser build can differ in bytes for equal pixels and takes 
 **Decision:** The generated spec catches the comparator's failure, records its message on the
 result, and retakes the capture from a fresh load of the same page, up to `stabilize.retries`
 times (D-032). The test passes. The reporter classifies what was recorded: the last load
-decides, and an earlier load that differed makes a match unstable. When anything needs review
-it fails the run through the reporter's own end-of-run status, so the exit code is what it
-was. Anything that is not a comparison verdict (a story that will not render, a crashed page,
+decides, and an earlier load that differed makes a match unstable. The record stands when
+something after the comparison fails the test — a retake's load, the audit in `fail` mode —
+so the differences that led there are reported next to the error, not lost to it. When
+anything needs review it fails the run through the reporter's own end-of-run status, so the
+exit code is what it was. Anything that is not a comparison verdict (a story that will not render, a crashed page,
 a timeout) still fails its test and is retried by Playwright as before. `update` records
 nothing: a comparison that throws there fails the update.
 

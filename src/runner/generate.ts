@@ -364,10 +364,12 @@ for (const capture of plan.captures) {
     // a fresh load could only match what the first one may just have written. The retakes
     // share the capture's timeout.
     const differences = [];
-    let matched = await shoot(page, capture, compare, baselineBytes, timing);
-    // Photographed from here on: whatever fails after this point, a retake's load or the
-    // audit, the capture still reports where its time went.
+    // Photographed from here on: whatever fails after this point — the shot itself, a
+    // retake's load, the audit — the capture still reports where its time went, and the
+    // differences that triggered the retakes ride with it.
+    let matched;
     try {
+      matched = await shoot(page, capture, compare, baselineBytes, timing);
       while (matched !== true) {
         differences.push(matched);
         if (baseline === 'missing' || differences.length > plan.retakes) break;
@@ -379,12 +381,6 @@ for (const capture of plan.captures) {
         } finally {
           timing.retake = (timing.retake ?? 0) + Math.round(performance.now() - retaking);
         }
-      }
-      if (differences.length > 0) {
-        test.info().annotations.push({
-          type: 'diopsis-compare',
-          description: JSON.stringify({ differences, matched: matched === true }),
-        });
       }
 
       // The accessibility audit: once per story and mode, on the capture the plan marked —
@@ -403,6 +399,14 @@ for (const capture of plan.captures) {
         }
       }
     } finally {
+      // Both records ride any exit: a load error is reported next to the differences that
+      // triggered the retake, not instead of them (docs/decisions.md, D-051).
+      if (differences.length > 0) {
+        test.info().annotations.push({
+          type: 'diopsis-compare',
+          description: JSON.stringify({ differences, matched: matched === true }),
+        });
+      }
       test.info().annotations.push({ type: 'diopsis-timing', description: JSON.stringify(timing) });
     }
   });

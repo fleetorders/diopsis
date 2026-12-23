@@ -112,12 +112,19 @@ function quotaCpus(probe: MachineProbe): number | undefined {
   return cpus === undefined ? undefined : Math.max(1, Math.floor(cpus));
 }
 
+/**
+ * v1's `memory.limit_in_bytes` prints the page-counter maximum, a number larger than any
+ * machine's memory, when no limit is set; a value this large is unset, not a limit. `max`, the
+ * v2 wording, parses to NaN and needs no bound of its own.
+ */
+const UNSET_MEMORY_ABOVE = 2 ** 52;
+
 /** A memory limit on this process in bytes, read the same two ways; unset reads as none. */
 function cgroupMemory(probe: MachineProbe): number | undefined {
   const own = ownCgroups(probe);
   const read = (file: string): number | undefined => {
     const value = Number(probe.read(file)?.trim());
-    return Number.isFinite(value) && value > 0 ? value : undefined;
+    return Number.isFinite(value) && value > 0 && value < UNSET_MEMORY_ABOVE ? value : undefined;
   };
   return lowest([
     ...cgroupChain('/sys/fs/cgroup', own.v2).map((dir) => read(`${dir}/memory.max`)),
