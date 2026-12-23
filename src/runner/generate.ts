@@ -372,14 +372,18 @@ for (const capture of plan.captures) {
     // a fresh load could only match what the first one may just have written. The retakes
     // share the capture's timeout.
     const differences = [];
-    let matched = await shoot(page, capture, compare, baselineBytes, timing);
-    // Photographed from here on: whatever fails after this point, a retake's load or the
-    // audit, the capture still reports where its time went.
+    // Photographed from here on: whatever fails after this point — the shot itself, a
+    // retake's load, the audit — the capture still reports where its time went, and the
+    // differences that triggered the retakes ride with it.
+    let matched;
     try {
+      matched = await shoot(page, capture, compare, baselineBytes, timing);
       while (matched !== true) {
         differences.push(matched);
         if (baseline === 'missing' || differences.length > plan.retakes) break;
         const retaking = performance.now();
+        // No verdict until this load has one: a retake that throws leaves it that way.
+        matched = undefined;
         try {
           await openStory(page, url, plan.stabilize);
           // A retake's phases are counted whole, under retake, not mixed into the first load's.
@@ -396,12 +400,6 @@ for (const capture of plan.captures) {
           type: 'diopsis-written',
           description: !replaced ? 'new'
             : wrote.equals(replaced) || samePixels(wrote, replaced) ? 'unchanged' : 'changed',
-        });
-      }
-      if (differences.length > 0) {
-        test.info().annotations.push({
-          type: 'diopsis-compare',
-          description: JSON.stringify({ differences, matched: matched === true }),
         });
       }
 
@@ -421,6 +419,19 @@ for (const capture of plan.captures) {
         }
       }
     } finally {
+      // Both records ride any exit. A retake that failed is marked as such: its own error
+      // decides the capture, and the differences are reported next to it
+      // (docs/decisions.md, D-051).
+      if (differences.length > 0) {
+        test.info().annotations.push({
+          type: 'diopsis-compare',
+          description: JSON.stringify({
+            differences,
+            matched: matched === true,
+            retakeFailed: matched === undefined,
+          }),
+        });
+      }
       test.info().annotations.push({ type: 'diopsis-timing', description: JSON.stringify(timing) });
     }
   });

@@ -152,22 +152,31 @@ function a11yViolationsOf(result: TestResult): RawA11yViolation[] | undefined {
 
 /**
  * What the spec recorded when a capture differed: the comparator's message for each load
- * that differed, in order, and whether a later load matched. A capture that differs is
+ * that differed, in order, whether a later load matched, and whether the last retake failed
+ * before it could be compared. A capture that differs is
  * recorded rather than failed (docs/decisions.md, D-051), so this — not the test's status — is
  * where its verdict lives. An unreadable payload is a result this reporter did not generate.
  */
 export function differencesOf(
   result: Pick<TestResult, 'annotations'>,
-): { differences: string[]; matched: boolean } | undefined {
+): { differences: string[]; matched: boolean; retakeFailed: boolean } | undefined {
   const description = result.annotations.find((a) => a.type === 'diopsis-compare')?.description;
   if (!description) return undefined;
   try {
-    const parsed = JSON.parse(description) as { differences?: unknown; matched?: unknown };
+    const parsed = JSON.parse(description) as {
+      differences?: unknown;
+      matched?: unknown;
+      retakeFailed?: unknown;
+    };
     const differences = Array.isArray(parsed.differences)
       ? parsed.differences.filter((item): item is string => typeof item === 'string')
       : [];
     if (differences.length === 0) return undefined;
-    return { differences, matched: parsed.matched === true };
+    return {
+      differences,
+      matched: parsed.matched === true,
+      retakeFailed: parsed.retakeFailed === true,
+    };
   } catch {
     return undefined;
   }
@@ -195,6 +204,13 @@ export function timingOf(result: Pick<TestResult, 'annotations'>): CaptureTiming
 /** The comparator's message as a reader sees it: no colour, no stack frames. */
 function differenceText(message: string): string {
   return errorTextOf({ status: 'failed', errors: [{ message }] });
+}
+
+/** The line a failed retake adds to its own error: why the capture was being retaken. */
+function earlierDifference(diffPixels: number | undefined): string {
+  return diffPixels === undefined
+    ? 'An earlier load differed from the baseline.'
+    : `An earlier load differed from the baseline by ${diffPixels} px.`;
 }
 
 /** A capture the run never reached still has to appear in the summary, as not-run. */
@@ -315,17 +331,17 @@ export default class DiopsisReporter implements Reporter {
 
     // A capture that differed passed its test with the differences recorded; the last load
     // decides it, and an earlier load that differed is what makes a match unstable. The
-    // record stands when something after the comparison failed the test, such as the
-    // accessibility audit; any other result is read from the test itself.
+    // record stands when the accessibility audit failed the test after the comparison; any
+    // other result, a retake that failed before its comparison included, is read from the
+    // test itself.
     const recorded = differencesOf(result);
+    const differs = recorded !== undefined && !recorded.matched && !recorded.retakeFailed;
     const baseline = baselineOf(result);
     const differed = (message: string): ReturnType<typeof classify> =>
       classify({ passed: false, errorText: differenceText(message), baseline });
-    const errorText =
-      recorded && !recorded.matched
-        ? differenceText(recorded.differences[recorded.differences.length - 1] ?? '').trim()
-        : errorTextOf(result).trim();
-    const verdict = recorded && !recorded.matched
+    const lastDifference = recorded?.differences[recorded.differences.length - 1] ?? '';
+    const errorText = (differs ? differenceText(lastDifference) : errorTextOf(result)).trim();
+    const verdict = differs
       ? classify({ passed: false, errorText, baseline })
       : classify({
           passed: result.status === 'passed',
@@ -341,12 +357,17 @@ export default class DiopsisReporter implements Reporter {
         ? differed(recorded.differences[0] ?? '')
         : undefined;
 
-    // A capture that matched in the end shows its baseline alone: an earlier load's images
-    // were written to the same files a matching load never rewrites, and accept would copy
-    // them over the baseline.
+    // The error a retake failed with leads; that the load before it differed comes after.
+    const errorLines = recorded?.retakeFailed
+      ? [...errorText.split('\n').slice(0, 3), earlierDifference(differed(lastDifference).diffPixels)]
+      : errorText.split('\n').slice(0, 4);
+
+    // A capture whose last load matched, or failed before its comparison, shows its baseline
+    // alone: the images on disk are an earlier load's, which that load never rewrote, and
+    // accept would copy them over the baseline.
     const artifacts = this.artifactsFor(
       planned.snapshotPath,
-      verdict.status === 'unchanged' || recorded?.matched ? [] : result.attachments,
+      verdict.status === 'unchanged' || (recorded && !differs) ? [] : result.attachments,
     );
     const timing = timingOf(result);
     const audited = a11yViolationsOf(result);
@@ -367,7 +388,7 @@ export default class DiopsisReporter implements Reporter {
       ...(verdict.diffRatio === undefined ? {} : { diffRatio: verdict.diffRatio }),
       ...(verdict.status === 'unchanged' || !errorText
         ? {}
-        : { error: errorText.split('\n').slice(0, 4).join('\n') }),
+        : { error: errorLines.join('\n') }),
       // Kept even when the audit found nothing: an audited-and-clean story and one the run
       // never audited are different facts, and accept needs them told apart.
       ...(marked

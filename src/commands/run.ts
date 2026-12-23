@@ -376,8 +376,8 @@ export async function runCommand(options: RunOptions): Promise<number> {
   if (playwright && olderThan(playwright, MIN_PLAYWRIGHT)) {
     process.stderr.write(
       `@playwright/test ${playwright} is older than ${MIN_PLAYWRIGHT}, the first version whose ` +
-        `test results carry the annotations Diopsis reads. Upgrade it: ` +
-        `npm install -D @playwright/test@latest\n`,
+        `test results carry the annotations Diopsis reads. Upgrade it with your package ` +
+        `manager — with npm: npm install -D @playwright/test@latest\n`,
     );
     return 1;
   }

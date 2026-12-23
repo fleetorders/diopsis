@@ -1,8 +1,20 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { performance } from 'node:perf_hooks';
 
 import { findRegions, regionSummary } from '../src/regions.ts';
+
+/**
+ * Runs `work` and reports what it returned and the CPU milliseconds it used, system time
+ * included. The budget is CPU time rather than wall time on purpose: whatever else the
+ * machine is doing can stretch a few dozen milliseconds of work over seconds of wall clock
+ * without the function doing any more of it.
+ */
+function cpuTime<T>(work: () => T): { value: T; ms: number } {
+  const before = process.cpuUsage();
+  const value = work();
+  const used = process.cpuUsage(before);
+  return { value, ms: (used.user + used.system) / 1000 };
+}
 
 const RED = [255, 0, 0] as const;
 const YELLOW = [255, 255, 0] as const;
@@ -164,7 +176,8 @@ describe('findRegions', () => {
   it('handles a screenshot-sized noisy image in well under a second', () => {
     const width = 1280;
     const height = 4000;
-    const limit = 1000; // generous next to the sub-200 ms target, so timing noise cannot flake
+    // Generous next to the sub-200 ms target, so timing noise cannot flake.
+    const limit = 1000;
 
     // Dense noise stresses the merge phase: thousands of pixels chain into few, huge boxes.
     const dense = greyImage(width, height);
@@ -176,11 +189,9 @@ describe('findRegions', () => {
       dense[pixel * 4 + 1] = 0;
       dense[pixel * 4 + 2] = 0;
     }
-    let started = performance.now();
-    const denseResult = findRegions(dense, width, height);
-    let elapsed = performance.now() - started;
-    assert.ok(elapsed < limit, `dense noise took ${elapsed.toFixed(1)} ms`);
-    assert.ok(denseResult.regions.length > 0, 'noise must yield regions');
+    const denseTime = cpuTime(() => findRegions(dense, width, height));
+    assert.ok(denseTime.ms < limit, `dense noise took ${denseTime.ms.toFixed(1)} ms of CPU`);
+    assert.ok(denseTime.value.regions.length > 0, 'noise must yield regions');
 
     // Isolated pixels spaced past the merge gap stress everything else: no component ever
     // merges, so labelling, accumulation and the cap all run at their worst case.
@@ -196,10 +207,9 @@ describe('findRegions', () => {
         paint(sparse, width, x, y, RED);
       }
     }
-    started = performance.now();
-    const sparseResult = findRegions(sparse, width, height);
-    elapsed = performance.now() - started;
-    assert.ok(elapsed < limit, `isolated noise took ${elapsed.toFixed(1)} ms`);
+    const sparseTime = cpuTime(() => findRegions(sparse, width, height));
+    assert.ok(sparseTime.ms < limit, `isolated noise took ${sparseTime.ms.toFixed(1)} ms of CPU`);
+    const sparseResult = sparseTime.value;
     // Thousands of isolated pixels stay isolated, so the cap is what trims the list.
     assert.equal(sparseResult.regions.length, 50);
     assert.ok(sparseResult.regions.every((region) => region.width === 1 && region.height === 1));

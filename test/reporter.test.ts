@@ -1036,6 +1036,41 @@ describe('DiopsisReporter recorded differences', () => {
     assert.ok(capture?.artifacts.actual);
   });
 
+  it('reports a retake that failed to render by its own error, next to the difference before it', async () => {
+    const { reporter, outputDir } = await setup(stories, 0);
+    const actual = path.join(outputDir, 'stale-actual.png');
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        result({
+          status: 'failed',
+          errors: [{ message: 'StoryRenderError: Story failed to render: boom' }],
+          annotations: [
+            { type: 'diopsis-baseline', description: 'present' },
+            {
+              type: 'diopsis-compare',
+              description: JSON.stringify({
+                differences: [pixels(12)],
+                matched: false,
+                retakeFailed: true,
+              }),
+            },
+          ],
+          attachments: [{ name: 'actual-image', contentType: 'image/png', path: actual }],
+        }),
+      );
+      await reporter.onEnd({ status: 'failed' } as FullResult);
+    });
+    const capture = (await summaryAt(outputDir)).captures.find((c) => c.storyId === 'a--one' && c.width === 320);
+    // The last load decides, and it never rendered: calling it changed would let accept take
+    // the image of a load the story did not repeat.
+    assert.equal(capture?.status, 'render-failed');
+    assert.match(capture?.error ?? '', /Story failed to render: boom/);
+    assert.match(capture?.error ?? '', /An earlier load differed from the baseline by 12 px\./);
+    assert.equal(capture?.diffPixels, undefined);
+    assert.equal(capture?.artifacts.actual, undefined);
+  });
+
   it('starts region work on a recorded difference at once: a passed test is never retried', async () => {
     const { reporter, outputDir } = await setup(stories, 1);
     const actualPath = path.join(outputDir, 'a--one-320-actual.png');
