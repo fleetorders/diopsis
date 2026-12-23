@@ -29,14 +29,14 @@ interface EmbeddedCapture extends CaptureResult {
  * that when the budget runs out, the captures a reviewer reaches first are the
  * self-contained ones.
  */
-function reviewOrder(captures: CaptureResult[]): CaptureResult[] {
+function reviewOrder(captures: CaptureResult[], mode: RunSummary['mode']): CaptureResult[] {
   const byStory = new Map<string, CaptureResult[]>();
   for (const capture of captures) {
     const list = byStory.get(capture.storyId);
     if (list) list.push(capture);
     else byStory.set(capture.storyId, [capture]);
   }
-  const reviewRank = (cs: CaptureResult[]) => (cs.some((c) => needsReview(c.status)) ? 0 : 1);
+  const reviewRank = (cs: CaptureResult[]) => (cs.some((c) => needsReview(c.status, mode)) ? 0 : 1);
   const worstChange = (cs: CaptureResult[]) => cs.reduce((m, c) => Math.max(m, c.diffPixels ?? 0), 0);
   return [...byStory.entries()]
     .sort((a, b) =>
@@ -72,8 +72,8 @@ async function embed(
     { images: EmbeddedCapture['images']; size?: { width: number; height: number } }
   >();
 
-  for (const capture of reviewOrder(summary.captures)) {
-    if (!needsReview(capture.status)) continue;
+  for (const capture of reviewOrder(summary.captures, summary.mode)) {
+    if (!needsReview(capture.status, summary.mode)) continue;
 
     const images: EmbeddedCapture['images'] = {};
     // The summary carries the size once the reporter has read it; the header read below is
@@ -456,7 +456,9 @@ for (const c of data.captures) {
     if (typeof v === 'string' && v[0] === '#') c.images[k] = assets[Number(v.slice(1))];
   }
 }
-const REVIEW = new Set(['changed', 'new', 'removed', 'render-failed', 'failed']);
+// An update has already written its new and changed baselines: nothing there waits on a reviewer.
+const WRITTEN = new Set(data.mode === 'update' ? ['changed', 'new'] : []);
+const REVIEW = new Set(['changed', 'new', 'removed', 'render-failed', 'failed'].filter(s => !WRITTEN.has(s)));
 const LABEL = { changed: 'Changed', new: 'New', removed: 'Removed',
   'render-failed': 'Render failed', failed: 'Failed', unchanged: 'Unchanged' };
 const order = ['changed', 'new', 'removed', 'render-failed', 'failed', 'unchanged'];
@@ -803,6 +805,12 @@ function stage(capture) {
   // The highlight overlay is the default: it answers "what changed?" without any interaction.
   const modes = modesFor(capture);
   if (!modes.length) {
+    if (WRITTEN.has(capture.status)) {
+      el.className = 'note';
+      el.textContent = capture.status === 'new'
+        ? 'This update wrote the first baseline.'
+        : 'This update rewrote the baseline. diopsis diff compares it with the committed one.';
+    }
     // An unchanged capture is meant to have no images; saying so on every row of a full
     // matrix reads as a fault report. Only an absence that needs explaining gets a line —
     // and a capture that failed on findings has its explanation already: the findings

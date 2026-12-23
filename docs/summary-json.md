@@ -72,6 +72,8 @@ dashboard, or an agent wiring Diopsis into something else reads this, not the te
 | `affected` | object | Change-aware runs only: what the affected set was decided against, `{ base, mergeBase, changedFiles, full? }`; `full` names the reason the run had to shoot the whole matrix |
 
 Per capture: `status` is one of `unchanged`, `changed`, `new`, `render-failed`, `failed`.
+In an update, `new` and `changed` say what was done to the baseline: written for the first time,
+or rewritten with different pixels. They need no review, so `changedStories` leaves them out.
 `diffPixels` and `diffRatio` appear only when the comparator reported them. A changed capture
 also carries `regions` — up to 20 boxes `{ x, y, width, height, pixels }` in image pixels,
 largest first, with `regionsDropped` counting any beyond that — and `size`, the dimensions of

@@ -186,7 +186,12 @@ const REVIEWABLE: ReadonlySet<CaptureStatus> = new Set<CaptureStatus>([
   'failed',
 ]);
 
-export function needsReview(status: CaptureStatus): boolean {
+/**
+ * Whether a capture waits on a reviewer. An update has already written the baselines it calls
+ * new or changed, so there only a capture that failed does.
+ */
+export function needsReview(status: CaptureStatus, mode: RunSummary['mode'] = 'run'): boolean {
+  if (mode === 'update' && (status === 'new' || status === 'changed')) return false;
   return REVIEWABLE.has(status);
 }
 
@@ -208,6 +213,8 @@ export interface ClassifyInput {
   timedOut?: boolean;
   /** Baseline existence recorded by the generated spec, when the spec got that far. */
   baseline?: 'present' | 'missing';
+  /** What an update did to the baseline, recorded by the generated spec; absent in a run. */
+  written?: 'new' | 'changed' | 'unchanged';
 }
 
 /** Turn a Playwright result into the state a reviewer actually cares about. */
@@ -216,7 +223,8 @@ export function classify(input: ClassifyInput): {
   diffPixels?: number;
   diffRatio?: number;
 } {
-  if (input.passed) return { status: 'unchanged' };
+  // An update passes whatever it writes, so only the spec's record says what that was.
+  if (input.passed) return { status: input.written ?? 'unchanged' };
 
   // A timeout produced no screenshot at all, whatever the baseline state says.
   if (input.timedOut) return { status: 'failed' };
@@ -286,13 +294,16 @@ export function totalsFor(captures: CaptureResult[]): RunTotals {
   return totals;
 }
 
-export function changedStoriesOf(captures: CaptureResult[]): string[] {
+export function changedStoriesOf(
+  captures: CaptureResult[],
+  mode: RunSummary['mode'] = 'run',
+): string[] {
   const ids = new Set<string>();
   for (const capture of captures) {
     // A capture that did not run needs a re-run, not a review; an interrupted run must
     // not advertise changes to accept from what it never compared.
     if (capture.error === NOT_RUN) continue;
-    if (needsReview(capture.status)) ids.add(capture.storyId);
+    if (needsReview(capture.status, mode)) ids.add(capture.storyId);
   }
   return [...ids].sort();
 }

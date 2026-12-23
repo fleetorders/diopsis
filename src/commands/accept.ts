@@ -85,7 +85,7 @@ export async function acceptCommand(options: AcceptOptions): Promise<number> {
     (capture.status === 'changed' || capture.status === 'new') && Boolean(capture.artifacts.actual);
 
   const candidates = summary.captures.filter(
-    (capture) => inScope(capture.storyId) && needsReview(capture.status),
+    (capture) => inScope(capture.storyId) && needsReview(capture.status, summary.mode),
   );
   const wanted = candidates.filter(adoptable);
   // A candidate that carries audit data failed on findings, not pixels — the comparison
