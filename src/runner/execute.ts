@@ -20,14 +20,20 @@ export function installedPlaywright(root: string): string | undefined {
   }
 }
 
-/** Whether `version` is older than `minimum`, comparing major, minor and patch. */
+/**
+ * Whether `version` is older than `minimum`, comparing major, minor and patch. A pre-release
+ * sits below the release it leads up to — `1.52.0-beta` is not `1.52.0` but older — so it does
+ * not satisfy a floor that names the release. Pre-releases of one release are not ordered.
+ */
 export function olderThan(version: string, minimum: string): boolean {
   const parts = (text: string) => text.split(/[.-]/).slice(0, 3).map((part) => Number.parseInt(part, 10) || 0);
   const [a, b] = [parts(version), parts(minimum)];
   for (let i = 0; i < 3; i += 1) {
     if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0);
   }
-  return false;
+  // Equal releases: build metadata (`1.52.0+build.1`) is no pre-release, and marks that release.
+  const preRelease = (text: string): boolean => (text.split('+')[0] ?? '').includes('-');
+  return preRelease(version) && !preRelease(minimum);
 }
 
 /**
