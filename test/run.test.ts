@@ -55,6 +55,23 @@ describe('headerBlock', () => {
     assert.match(out, /  loosened  1 story \(diopsis:threshold \/ max-diff-\* tags\)\n/);
   });
 
+  it('says how many workers the run starts and why, beside where it reads from', () => {
+    const matrix = resolveMatrix(stories(['a--one']), config);
+    const out = headerBlock({
+      captures: matrix.captures,
+      capture: 'page',
+      configSource: 'diopsis.config.mjs',
+      storybookDir: 'storybook-static',
+      snapshotDir: '__screenshots__',
+      skipped: [],
+      unwatched: [],
+      loosened: [],
+      workers: '2 (2 CPUs available, 10 on the host)',
+    });
+    assert.match(out, /  baselines __screenshots__\n  workers   2 \(2 CPUs available, 10 on the host\)\n/);
+    assert.doesNotMatch(blockFor(stories(['a--one'])), /workers/);
+  });
+
   it('prints no loosened line while nothing compares more loosely than the config', () => {
     const out = blockFor([...stories(['a--strict'], ['diopsis:threshold=0.1']), ...stories(['b--plain'])]);
     assert.doesNotMatch(out, /loosened/);

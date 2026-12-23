@@ -26,6 +26,24 @@ export interface CaptureArtifacts {
   diff?: string;
 }
 
+/**
+ * Where one capture's time went, in whole milliseconds. `load` runs from clearing the previous
+ * story to the parsed document, `settle` covers the waits after it, `shot` the state, clip and
+ * screenshot, and `compare` the pixel comparison — zero when the screenshot's bytes equalled the
+ * baseline's. `retake` is every fresh load a capture that differed was given, and `audit` the
+ * accessibility audit; each is present only when it happened.
+ */
+export interface CaptureTiming {
+  load: number;
+  settle: number;
+  shot: number;
+  compare: number;
+  retake?: number;
+  audit?: number;
+}
+
+export const TIMING_KEYS = ['load', 'settle', 'shot', 'compare', 'retake', 'audit'] as const;
+
 export interface CaptureResult {
   storyId: string;
   storyTitle: string;
@@ -71,6 +89,8 @@ export interface CaptureResult {
    * audited-and-clean story from one the run never audited.
    */
   accessibility?: { violations: MarkedA11yViolation[]; new: number };
+  /** Where the capture's time went; present on every capture the run photographed. */
+  timing?: CaptureTiming;
   artifacts: CaptureArtifacts;
 }
 

@@ -38,9 +38,18 @@ describe('serveStatic', () => {
     assert.equal(body.v, 5);
   });
 
-  it('never serves a cached response, so a rebuilt Storybook is the one captured', async () => {
+  it('lets the browser keep the build for the run, which cannot change under it', async () => {
     const response = await fetch(`${server.url}/index.json`);
-    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.headers.get('cache-control'), 'max-age=31536000, immutable');
+  });
+
+  it('starts every run on a fresh port, so a rebuilt Storybook is never served from a cache', async () => {
+    const other = await serveStatic(root);
+    try {
+      assert.notEqual(other.port, server.port);
+    } finally {
+      await other.close();
+    }
   });
 
   it('404s on a path that is not there', async () => {

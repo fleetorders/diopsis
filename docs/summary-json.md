@@ -35,6 +35,7 @@ dashboard, or an agent wiring Diopsis into something else reads this, not the te
       "diffPixels": 2684,
       "diffRatio": 0.03,
       "error": "Error: expect(page).toHaveScreenshot(expected) failed\n\n  2684 pixels ...",
+      "timing": { "load": 212, "settle": 164, "shot": 41, "compare": 388, "retake": 640 },
       "artifacts": {
         "actual": "test-results/diopsis-card--default-320-chromium/card--default/320w-darwin-arm64-actual.png",
         "diff": "test-results/diopsis-card--default-320-chromium/card--default/320w-darwin-arm64-diff.png",
@@ -48,6 +49,7 @@ dashboard, or an agent wiring Diopsis into something else reads this, not the te
       "width": 320,
       "status": "unchanged",
       "snapshotPath": "nondeterminism--animation/320w-darwin-arm64.png",
+      "timing": { "load": 98, "settle": 151, "shot": 37, "compare": 0 },
       "artifacts": {
         "expected": "../__screenshots__/nondeterminism--animation/320w-darwin-arm64.png"
       }
@@ -76,6 +78,13 @@ largest first, with `regionsDropped` counting any beyond that — and `size`, th
 its render. `error` appears only when something failed, and `artifacts` holds whichever of `expected`, `actual` and `diff` exist, as
 paths **relative to `outputDir`** so a run stays portable when the directory is moved or
 downloaded from CI.
+
+`timing` says where a photographed capture's time went, in whole milliseconds: `load` from
+clearing the previous story to the parsed document, `settle` for the waits after it, `shot`
+for the interaction state, clip and screenshot, and `compare` for the pixel comparison, which is
+`0` when the screenshot's bytes equalled the baseline's. `retake` is the time spent on fresh
+loads of a capture that differed, and `audit` the accessibility audit; each appears only when
+it happened. A capture that failed before it was photographed has no `timing`.
 
 Two things are deliberate. `captures` lists every capture the run shot rather than only the changed
 ones, so a consumer can diff one run's coverage against another's; for a change-aware run that

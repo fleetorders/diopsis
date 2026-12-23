@@ -641,22 +641,50 @@ export async function isolate(page: Page): Promise<void> {
   await page.context().clearCookies();
 }
 
+/**
+ * Where an opened story's time went, in whole milliseconds: `load` until the document was
+ * parsed — clearing the previous story included — and `settle` for the waits after it.
+ */
+export interface OpenTiming {
+  load: number;
+  settle: number;
+}
+
 /** Navigate to a story and leave the page ready to be photographed. */
 export async function openStory(
   page: Page,
   url: string,
   options: StabilizeOptions,
-): Promise<void> {
+): Promise<OpenTiming> {
+  const started = performance.now();
   await isolate(page);
   await preparePage(page, options);
   if (options.waitForPlay) await probePlay(page);
   const requests = options.waitForNetworkIdle ? await trackRequests(page) : undefined;
   try {
     await page.goto(url, { waitUntil: 'domcontentloaded' });
+    const loaded = performance.now();
     // Re-apply, because the pre-navigation style tag does not survive the document swap.
     await preparePage(page, options);
     await stabilize(page, options, requests);
+    return {
+      load: Math.round(loaded - started),
+      settle: Math.round(performance.now() - loaded),
+    };
   } finally {
     requests?.dispose();
   }
+}
+
+/**
+ * The screenshot options a comparison would take, without the comparison's own limits — the
+ * one place both shutters read from, so a byte-for-byte check photographs exactly what the
+ * comparator would have.
+ */
+export function shutterOptions<T extends Record<string, unknown>>(
+  options: T,
+): Omit<T, 'threshold' | 'maxDiffPixelRatio' | 'maxDiffPixels'> {
+  const { threshold: _threshold, maxDiffPixelRatio: _ratio, maxDiffPixels: _pixels, ...shutter } =
+    options;
+  return shutter;
 }

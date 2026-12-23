@@ -101,8 +101,9 @@ export interface DiopsisConfig {
   /** Per-capture timeout in ms. */
   timeout: number;
   /**
-   * Parallel workers. Left to Playwright's default when unset; Playwright also accepts a
-   * percentage of the machine's CPUs, written like "50%".
+   * Parallel workers: a count, or a percentage like "50%" of the CPUs this process may use.
+   * Unset, a run starts one per available CPU within the memory it may use
+   * (docs/decisions.md, D-052).
    */
   workers?: number | string;
   /** Where the report and summary are written. */

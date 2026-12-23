@@ -86,7 +86,12 @@ export async function serveStatic(root: string, port = 0): Promise<StaticServer>
             'Content-Type':
               MIME_TYPES[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream',
             'Content-Length': fileInfo.size,
-            'Cache-Control': 'no-store',
+            // The build is the same file for the whole run, so a browser may keep what it
+            // fetched: every capture after a worker's first reuses the preview's scripts
+            // instead of fetching and compiling them again. The server lives only as long as
+            // the run, on a port chosen for it, so nothing cached outlives the build it came
+            // from (docs/decisions.md, D-050).
+            'Cache-Control': 'max-age=31536000, immutable',
           });
           stream.pipe(res);
         });
