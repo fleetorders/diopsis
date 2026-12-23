@@ -2,7 +2,12 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { needsReview, type CaptureResult, type RunSummary } from './summary.ts';
+import {
+  needsReview,
+  REVIEWABLE_STATUSES,
+  type CaptureResult,
+  type RunSummary,
+} from './summary.ts';
 
 /** Total embedded-image budget. Past this the report links to files instead of inlining. */
 const EMBED_BUDGET_BYTES = 40 * 1024 * 1024;
@@ -160,7 +165,9 @@ export async function renderReport(
   budget: number = EMBED_BUDGET_BYTES,
 ): Promise<string> {
   const { captures, truncated, assets } = await embed(summary, outputDir, budget);
-  const payload = { ...summary, captures, truncated, assets };
+  // Which statuses need review travels as data, taken from the one list the commands ask, so
+  // the script keeps no copy of its own to drift from the verdicts it filters.
+  const payload = { ...summary, captures, truncated, assets, reviewable: REVIEWABLE_STATUSES };
 
   return `<!doctype html>
 <html lang="en">
@@ -456,7 +463,9 @@ for (const c of data.captures) {
     if (typeof v === 'string' && v[0] === '#') c.images[k] = assets[Number(v.slice(1))];
   }
 }
-const REVIEW = new Set(['changed', 'new', 'removed', 'render-failed', 'failed']);
+/* The statuses that need review are the page's data, not this script's: the list is embedded
+   by the renderer from the one the commands use, so the filter cannot drift from a verdict. */
+const REVIEW = new Set(data.reviewable);
 const LABEL = { changed: 'Changed', new: 'New', removed: 'Removed',
   'render-failed': 'Render failed', failed: 'Failed', unchanged: 'Unchanged' };
 const order = ['changed', 'new', 'removed', 'render-failed', 'failed', 'unchanged'];
