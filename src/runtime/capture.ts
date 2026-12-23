@@ -307,20 +307,24 @@ export async function stabilize(
 ): Promise<void> {
   const budget = deadline(options.settleTimeout);
 
-  const error = page.locator('#error-message');
-  if (await error.isVisible().catch(() => false)) {
-    throw new StoryRenderError('Story failed to render', (await error.innerText()).trim());
-  }
-
-  // The render root must have a laid-out child, not merely be present.
-  await page.waitForFunction(
+  // The render root must have a laid-out child, not merely be present. A story that throws
+  // never gets one: the preview shows its error instead, whenever the throw comes, so the wait
+  // ends on either.
+  const outcome = await page.waitForFunction(
     (roots: readonly string[]) => {
+      const error = document.querySelector<HTMLElement>('#error-message');
+      if (error) {
+        const { width, height } = error.getBoundingClientRect();
+        if (width > 0 && height > 0 && getComputedStyle(error).visibility === 'visible') {
+          return { error: error.innerText.trim() };
+        }
+      }
       for (const selector of roots) {
         const root = document.querySelector(selector);
         if (!root) continue;
         for (const child of Array.from(root.children)) {
           const rect = child.getBoundingClientRect();
-          if (rect.width > 0 || rect.height > 0) return true;
+          if (rect.width > 0 || rect.height > 0) return { error: null };
         }
       }
       return false;
@@ -328,6 +332,10 @@ export async function stabilize(
     RENDER_ROOTS,
     { timeout: budget.left() || 1 },
   );
+  const shown = await outcome.jsonValue();
+  if (shown && shown.error !== null) {
+    throw new StoryRenderError('Story failed to render', shown.error);
+  }
 
   if (options.waitForPlay) {
     // A play function runs after the story has rendered, so every wait above can pass while
