@@ -109,6 +109,23 @@ async function mergedSummary(root: string): Promise<RunSummary> {
 }
 
 describe('mergeCommand', () => {
+  it('passes merged update shards, whose new and rewritten baselines are already written', async () => {
+    const root = await project([
+      { shard: { index: 1, total: 2 }, captures: [capture({ status: 'new' })], summary: { mode: 'update' } },
+      {
+        shard: { index: 2, total: 2 },
+        captures: [capture({ storyId: 'b--two', snapshotPath: 'b--two/320w-linux-x64.png', status: 'changed' })],
+        summary: { mode: 'update' },
+      },
+    ]);
+    const { code, out } = await runMerge(root);
+    assert.equal(code, 0);
+    assert.match(out, /0 unchanged · 1 changed · 1 new/);
+    assert.match(out, /~ b--two @320  changed/);
+    assert.doesNotMatch(out, /a--one @320|diopsis accept/);
+    assert.deepEqual((await mergedSummary(root)).changedStories, []);
+  });
+
   it('merges complete shards into one summary with recomputed totals and no shard field', async () => {
     const root = await project([
       {

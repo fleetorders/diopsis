@@ -120,7 +120,9 @@ export async function acceptCommand(options: AcceptOptions): Promise<number> {
     process.stdout.write(
       wantedIds.length > 0
         ? `Nothing to accept for ${wantedIds.join(', ')}.\n`
-        : 'Nothing to accept — every capture already matched its baseline.\n',
+        : summary.mode === 'update'
+          ? 'Nothing to accept — an update writes its baselines itself.\n'
+          : 'Nothing to accept — every capture already matched its baseline.\n',
     );
     return reportUnknownIds(unknownIds);
   }
