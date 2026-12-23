@@ -50,7 +50,23 @@ describe('classify', () => {
   });
 });
 
+describe('classify in an update', () => {
+  it('takes what the update wrote from the spec, since every one of them passes', () => {
+    assert.equal(classify({ passed: true, errorText: '', written: 'new' }).status, 'new');
+    assert.equal(classify({ passed: true, errorText: '', written: 'changed' }).status, 'changed');
+    assert.equal(classify({ passed: true, errorText: '', written: 'unchanged' }).status, 'unchanged');
+    assert.equal(classify({ passed: true, errorText: '' }).status, 'unchanged');
+  });
+});
+
 describe('needsReview', () => {
+  it('leaves nothing an update wrote to a reviewer, only what failed', () => {
+    assert.equal(needsReview('changed', 'update'), false);
+    assert.equal(needsReview('new', 'update'), false);
+    assert.equal(needsReview('failed', 'update'), true);
+    assert.equal(needsReview('render-failed', 'update'), true);
+  });
+
   it('is true for everything a person has to look at', () => {
     assert.equal(needsReview('changed'), true);
     assert.equal(needsReview('new'), true);

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { deflateSync } from 'node:zlib';
 
-import { decodePng, pngSize } from '../src/png.ts';
+import { decodePng, pngSize, samePixels } from '../src/png.ts';
 
 /**
  * A tiny PNG *encoder*, private to these tests. The decoder is never fed bytes it built
@@ -390,6 +390,35 @@ describe('decodePng', () => {
 function encodeAndDecode(spec: PngSpec): ReturnType<typeof decodePng> {
   return decodePng(encodePng(spec));
 }
+
+describe('samePixels', () => {
+  const image = (width: number, height: number, over: Partial<PngSpec> = {}): Uint8Array =>
+    encodePng({ width, height, colourType: 6, bitDepth: 8, raw: rgbaPattern(width, height), filters: 0, ...over });
+
+  it('sees one picture through two encodings', () => {
+    const plain = image(4, 3);
+    const filtered = image(4, 3, { filters: 4, idatParts: 2 });
+    assert.notDeepEqual(plain, filtered);
+    assert.equal(samePixels(plain, filtered), true);
+  });
+
+  it('tells apart one changed channel, and one pixel count in two shapes', () => {
+    const raw = rgbaPattern(4, 3);
+    raw[raw.length - 1] = (raw[raw.length - 1] ?? 0) ^ 1;
+    assert.equal(samePixels(image(4, 3), image(4, 3, { raw })), false);
+    const blank = new Uint8Array(4 * 3 * 4);
+    assert.equal(samePixels(image(4, 3, { raw: blank }), image(3, 4, { raw: blank })), false);
+  });
+
+  it('never calls an unreadable or truncated file the same image', () => {
+    const png = image(4, 3);
+    const junk = new TextEncoder().encode('not a png');
+    assert.equal(samePixels(junk, png), false);
+    assert.equal(samePixels(junk, junk), false);
+    assert.equal(samePixels(png.subarray(0, png.length - 20), png), false);
+    assert.equal(samePixels(new Uint8Array(0), png), false);
+  });
+});
 
 describe('pngSize', () => {
   it('reads the dimensions from the header of a full file', () => {

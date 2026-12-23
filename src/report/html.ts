@@ -34,14 +34,14 @@ interface EmbeddedCapture extends CaptureResult {
  * that when the budget runs out, the captures a reviewer reaches first are the
  * self-contained ones.
  */
-function reviewOrder(captures: CaptureResult[]): CaptureResult[] {
+function reviewOrder(captures: CaptureResult[], mode: RunSummary['mode']): CaptureResult[] {
   const byStory = new Map<string, CaptureResult[]>();
   for (const capture of captures) {
     const list = byStory.get(capture.storyId);
     if (list) list.push(capture);
     else byStory.set(capture.storyId, [capture]);
   }
-  const reviewRank = (cs: CaptureResult[]) => (cs.some((c) => needsReview(c.status)) ? 0 : 1);
+  const reviewRank = (cs: CaptureResult[]) => (cs.some((c) => needsReview(c.status, mode)) ? 0 : 1);
   const worstChange = (cs: CaptureResult[]) => cs.reduce((m, c) => Math.max(m, c.diffPixels ?? 0), 0);
   return [...byStory.entries()]
     .sort((a, b) =>
@@ -77,8 +77,8 @@ async function embed(
     { images: EmbeddedCapture['images']; size?: { width: number; height: number } }
   >();
 
-  for (const capture of reviewOrder(summary.captures)) {
-    if (!needsReview(capture.status)) continue;
+  for (const capture of reviewOrder(summary.captures, summary.mode)) {
+    if (!needsReview(capture.status, summary.mode)) continue;
 
     const images: EmbeddedCapture['images'] = {};
     // The summary carries the size once the reporter has read it; the header read below is
@@ -165,9 +165,10 @@ export async function renderReport(
   budget: number = EMBED_BUDGET_BYTES,
 ): Promise<string> {
   const { captures, truncated, assets } = await embed(summary, outputDir, budget);
-  // Which statuses need review travels as data, taken from the one list the commands ask, so
-  // the script keeps no copy of its own to drift from the verdicts it filters.
-  const payload = { ...summary, captures, truncated, assets, reviewable: REVIEWABLE_STATUSES };
+  // Which statuses need review travels as data, decided by the same check the commands make for
+  // this mode, so the script keeps no copy of its own to drift from the verdicts it filters.
+  const reviewable = REVIEWABLE_STATUSES.filter((status) => needsReview(status, summary.mode));
+  const payload = { ...summary, captures, truncated, assets, reviewable };
 
   return `<!doctype html>
 <html lang="en">
@@ -812,6 +813,13 @@ function stage(capture) {
   // The highlight overlay is the default: it answers "what changed?" without any interaction.
   const modes = modesFor(capture);
   if (!modes.length) {
+    // An update has already written the baselines it calls new or changed.
+    if (data.mode === 'update' && (capture.status === 'new' || capture.status === 'changed')) {
+      el.className = 'note';
+      el.textContent = capture.status === 'new'
+        ? 'This update wrote the first baseline.'
+        : 'This update rewrote the baseline. diopsis diff compares it with the committed one.';
+    }
     // An unchanged capture is meant to have no images; saying so on every row of a full
     // matrix reads as a fault report. Only an absence that needs explaining gets a line —
     // and a capture that failed on findings has its explanation already: the findings
@@ -1298,7 +1306,10 @@ function buildAll() {
   });
 
   for (const [storyId, captures] of stories) {
-    const worst = order.find(s => captures.some(c => c.status === s)) || 'unchanged';
+    // A status that needs review speaks for the story before one that does not: an update that
+    // wrote one width and failed another shows the failure.
+    const has = (s) => captures.some(c => c.status === s);
+    const worst = order.find(s => REVIEW.has(s) && has(s)) || order.find(has) || 'unchanged';
     const det = document.createElement('details');
     det.className = 'story';
     det.id = 'story-' + storyId;

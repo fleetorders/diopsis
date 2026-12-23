@@ -793,11 +793,12 @@ written by another browser build can differ in bytes for equal pixels and takes 
 result, and retakes the capture from a fresh load of the same page, up to `stabilize.retries`
 times (D-032). The test passes. The reporter classifies what was recorded: the last load
 decides, and an earlier load that differed makes a match unstable. The record stands when
-something after the comparison fails the test — a retake's load, the audit in `fail` mode —
-so the differences that led there are reported next to the error, not lost to it. When
-anything needs review it fails the run through the reporter's own end-of-run status, so the
-exit code is what it was. Anything that is not a comparison verdict (a story that will not render, a crashed page,
-a timeout) still fails its test and is retried by Playwright as before. `update` records
+the audit in `fail` mode fails the test after the comparison. A retake that fails before its
+comparison is a failure like any other, reported by its own error with a line saying that an
+earlier load differed, and without that load's images, which `accept` would otherwise take.
+When anything needs review it fails the run through the reporter's own end-of-run status, so
+the exit code is what it was. Anything that is not a comparison verdict (a story that will not
+render, a crashed page, a timeout) still fails its test and is retried by Playwright as before. `update` records
 nothing: a comparison that throws there fails the update.
 
 **Why:** Playwright replaces a worker after any failed test, so every changed capture cost a

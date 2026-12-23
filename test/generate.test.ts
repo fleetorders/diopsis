@@ -460,6 +460,14 @@ describe('generateProject comparison', () => {
     assert.equal((await planOf(resolveConfig({ stabilize: { retries: 2 } }), 'update')).plan.retakes, 0);
   });
 
+  it('records what an update wrote, judged on pixels against the baseline it replaced', async () => {
+    const { spec } = await planOf(resolveConfig(), 'update');
+    assert.match(spec, /import \{ samePixels \} from "file:.*png\.js"/);
+    assert.match(spec, /type: 'diopsis-written'/);
+    // Held before the shot: the comparison overwrites the file.
+    assert.ok(spec.indexOf('const replaced =') < spec.indexOf('matched = await shoot('));
+  });
+
   it('fails an update whose comparison throws, rather than recording it', async () => {
     const { plan, spec } = await planOf(resolveConfig(), 'update');
     assert.equal(plan.mode, 'update');
@@ -499,6 +507,9 @@ describe('generateProject comparison', () => {
     assert.ok(guardExit > retakeLoad, 'the guard closes after the retake');
     assert.ok(compare > guardExit, 'the compare record rides the guard');
     assert.ok(timing > compare, 'the timing record rides the guard after the compare');
+    // A retake that throws leaves no verdict behind, which is what marks it as failed.
+    assert.match(spec, /matched = undefined;\n\s+try \{\n\s+await openStory/);
+    assert.match(spec.slice(guardExit), /retakeFailed: matched === undefined/);
     // The record is guarded by what triggered it, not pushed unconditionally.
     assert.match(
       spec.slice(guardExit, compare),

@@ -37,6 +37,9 @@ describe('the report’s review filter', () => {
     // Every status the commands send to a reviewer, and nothing else.
     assert.deepEqual(payloadOf(html).reviewable, REVIEWABLE_STATUSES);
     assert.ok(REVIEWABLE_STATUSES.every((status) => needsReview(status)));
+    // An update has already written its new and changed baselines, so there they do not.
+    const update = payloadOf(await renderReport({ ...summary, mode: 'update' }, '.diopsis'));
+    assert.deepEqual(update.reviewable, ['removed', 'render-failed', 'failed']);
     // The script keeps no list of its own, which could drift from the verdicts it filters.
     assert.match(html, /const REVIEW = new Set\(data\.reviewable\);/);
   });

@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { formatBytes } from './config.ts';
-import { decodePng } from './png.ts';
+import { samePixels } from './png.ts';
 import { displayPath } from './paths.ts';
 
 /**
@@ -83,28 +83,6 @@ export type RecompressOutcome =
 /** `root`-relative with forward slashes — the one way a path is shown anywhere in the output. */
 function shown(root: string, file: string): string {
   return displayPath(root, file);
-}
-
-/**
- * Whether two PNG byte streams decode to the same RGBA — the comparison that makes
- * "lossless" a checked guarantee rather than the tool's word. A file that cannot be
- * decoded at all counts as a difference: it is not provably the same image.
- */
-function samePixels(one: Uint8Array, two: Uint8Array): boolean {
-  let before;
-  let after;
-  try {
-    before = decodePng(one);
-    after = decodePng(two);
-  } catch {
-    return false;
-  }
-  if (before.width !== after.width || before.height !== after.height) return false;
-  if (before.rgba.length !== after.rgba.length) return false;
-  for (let at = 0; at < before.rgba.length; at++) {
-    if (before.rgba[at] !== after.rgba[at]) return false;
-  }
-  return true;
 }
 
 /**

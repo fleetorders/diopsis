@@ -946,10 +946,50 @@ describe('DiopsisReporter recorded differences', () => {
     const { reporter } = await setup(stories, 0, { mode: 'update' });
     let status: unknown;
     await withCapturedStdout(async () => {
-      reporter.onTestEnd(testTitled('a--one @320'), recorded([pixels(5)], false));
+      reporter.onTestEnd(testTitled('a--one @320'), result({ status: 'passed', annotations: [{ type: 'diopsis-written', description: 'changed' }] }));
       status = await reporter.onEnd({ status: 'passed' } as FullResult);
     });
     assert.equal(status, undefined);
+  });
+
+  it('fails an update whose record of what it wrote is missing or garbled, and says so in the summary', async () => {
+    const { reporter, outputDir } = await setup(stories, 0, { mode: 'update' });
+    let status: unknown;
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(testTitled('a--one @320'), result({ status: 'passed' }));
+      reporter.onTestEnd(
+        testTitled('b--two @320'),
+        result({ status: 'passed', annotations: [{ type: 'diopsis-written', description: 'garbled' }] }),
+      );
+      status = await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+    assert.deepEqual(status, { status: 'failed' });
+    const summary = await summaryAt(outputDir);
+    assert.equal(summary.unreadable, true);
+    assert.equal(summary.totals.unchanged, 0);
+  });
+
+  it('counts what an update wrote, not every passing capture as unchanged', async () => {
+    const { reporter, outputDir } = await setup(stories, 0, { mode: 'update' });
+    const wrote = (description: string): TestResult =>
+      result({ status: 'passed', annotations: [{ type: 'diopsis-written', description }] });
+    let status: unknown;
+    const { out } = await withCapturedStdout(async () => {
+      reporter.onTestEnd(testTitled('a--one @320'), wrote('new'));
+      reporter.onTestEnd(testTitled('b--two @320'), wrote('changed'));
+      reporter.onTestEnd(testTitled('a--one @1280'), wrote('unchanged'));
+      status = await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+    assert.equal(status, undefined);
+    assert.match(out, /1 unchanged · 1 changed · 1 new\n/);
+    // A rewritten baseline is named; a new one is only counted.
+    assert.match(out, /~ b--two @320  changed/);
+    assert.doesNotMatch(out, /a--one @320/);
+    assert.doesNotMatch(out, /accept/);
+    const summary = await summaryAt(outputDir);
+    assert.equal(summary.totals.new, 1);
+    assert.equal(summary.totals.changed, 1);
+    assert.deepEqual(summary.changedStories, []);
   });
 
   it('keeps a matched capture’s stale images away from accept when the audit then fails it', async () => {
@@ -994,6 +1034,41 @@ describe('DiopsisReporter recorded differences', () => {
     assert.equal(capture?.status, 'changed');
     assert.equal(capture?.diffPixels, 30);
     assert.ok(capture?.artifacts.actual);
+  });
+
+  it('reports a retake that failed to render by its own error, next to the difference before it', async () => {
+    const { reporter, outputDir } = await setup(stories, 0);
+    const actual = path.join(outputDir, 'stale-actual.png');
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        result({
+          status: 'failed',
+          errors: [{ message: 'StoryRenderError: Story failed to render: boom' }],
+          annotations: [
+            { type: 'diopsis-baseline', description: 'present' },
+            {
+              type: 'diopsis-compare',
+              description: JSON.stringify({
+                differences: [pixels(12)],
+                matched: false,
+                retakeFailed: true,
+              }),
+            },
+          ],
+          attachments: [{ name: 'actual-image', contentType: 'image/png', path: actual }],
+        }),
+      );
+      await reporter.onEnd({ status: 'failed' } as FullResult);
+    });
+    const capture = (await summaryAt(outputDir)).captures.find((c) => c.storyId === 'a--one' && c.width === 320);
+    // The last load decides, and it never rendered: calling it changed would let accept take
+    // the image of a load the story did not repeat.
+    assert.equal(capture?.status, 'render-failed');
+    assert.match(capture?.error ?? '', /Story failed to render: boom/);
+    assert.match(capture?.error ?? '', /An earlier load differed from the baseline by 12 px\./);
+    assert.equal(capture?.diffPixels, undefined);
+    assert.equal(capture?.artifacts.actual, undefined);
   });
 
   it('starts region work on a recorded difference at once: a passed test is never retried', async () => {
