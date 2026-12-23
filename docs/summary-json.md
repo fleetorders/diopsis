@@ -64,6 +64,7 @@ dashboard, or an agent wiring Diopsis into something else reads this, not the te
 | `createdAt` | ISO-8601 string | When the run started |
 | `platform` / `arch` | string | The `process.platform` and `process.arch` that produced the run — the same pair in every `snapshotPath` |
 | `mode` | `"run"` \| `"update"` | Whether baselines were verified or regenerated |
+| `unreadable` | `true` | Present only when some results could not be read: those captures are missing from this file, and the run failed |
 | `snapshotDir` | string | The configured baseline directory, as written |
 | `totals` | object | Counts per status, plus `captures` and the distinct `stories` behind them |
 | `changedStories` | string[] | Story ids with at least one capture needing review, sorted. Usually all a bot needs |
@@ -72,6 +73,8 @@ dashboard, or an agent wiring Diopsis into something else reads this, not the te
 | `affected` | object | Change-aware runs only: what the affected set was decided against, `{ base, mergeBase, changedFiles, full? }`; `full` names the reason the run had to shoot the whole matrix |
 
 Per capture: `status` is one of `unchanged`, `changed`, `new`, `render-failed`, `failed`.
+In an update, `new` and `changed` say what was done to the baseline: written for the first time,
+or rewritten with different pixels. They need no review, so `changedStories` leaves them out.
 `diffPixels` and `diffRatio` appear only when the comparator reported them. A changed capture
 also carries `regions` — up to 20 boxes `{ x, y, width, height, pixels }` in image pixels,
 largest first, with `regionsDropped` counting any beyond that — and `size`, the dimensions of

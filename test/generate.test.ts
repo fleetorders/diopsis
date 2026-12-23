@@ -460,6 +460,14 @@ describe('generateProject comparison', () => {
     assert.equal((await planOf(resolveConfig({ stabilize: { retries: 2 } }), 'update')).plan.retakes, 0);
   });
 
+  it('records what an update wrote, judged on pixels against the baseline it replaced', async () => {
+    const { spec } = await planOf(resolveConfig(), 'update');
+    assert.match(spec, /import \{ samePixels \} from "file:.*png\.js"/);
+    assert.match(spec, /type: 'diopsis-written'/);
+    // Held before the shot: the comparison overwrites the file.
+    assert.ok(spec.indexOf('const replaced =') < spec.indexOf('let matched = await shoot('));
+  });
+
   it('fails an update whose comparison throws, rather than recording it', async () => {
     const { plan, spec } = await planOf(resolveConfig(), 'update');
     assert.equal(plan.mode, 'update');

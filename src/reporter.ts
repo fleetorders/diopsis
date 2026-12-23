@@ -126,6 +126,14 @@ function baselineOf(result: TestResult): 'present' | 'missing' | undefined {
   return description === 'present' || description === 'missing' ? description : undefined;
 }
 
+/** What an update did to the baseline, recorded the same way; a run writes no such record. */
+function writtenOf(result: TestResult): 'new' | 'changed' | 'unchanged' | undefined {
+  const description = result.annotations.find((a) => a.type === 'diopsis-written')?.description;
+  return description === 'new' || description === 'changed' || description === 'unchanged'
+    ? description
+    : undefined;
+}
+
 /**
  * The audit's findings, recorded the same way — an annotation carrying JSON, present only
  * on the capture the plan marked as the audit's slot. An unreadable payload is a result
@@ -216,7 +224,7 @@ function notRunCapture(planned: PlannedCapture): CaptureResult {
 export default class DiopsisReporter implements Reporter {
   private readonly options: DiopsisReporterOptions;
   private readonly results = new Map<string, CaptureResult>();
-  /** Set when a result arrived without annotations, so no verdict of the run can be trusted. */
+  /** Set when a result arrived without the records it is judged by, so the run cannot be trusted. */
   private unreadable = false;
   /**
    * First attempt per capture, keyed by title. A retry re-takes the capture from a fresh
@@ -291,6 +299,13 @@ export default class DiopsisReporter implements Reporter {
       return;
     }
 
+    // An update passes whatever it writes: without the spec's record of what that was, the
+    // capture would read as unchanged.
+    if (this.options.mode === 'update' && result.status === 'passed' && !writtenOf(result)) {
+      this.unreadable = true;
+      return;
+    }
+
     // An interrupted or skipped test compared nothing at all; recording it as a plain
     // failure with no text is how an aborted run looks like a small, clean one.
     if (result.status === 'interrupted' || result.status === 'skipped') {
@@ -317,6 +332,7 @@ export default class DiopsisReporter implements Reporter {
           errorText,
           timedOut: result.status === 'timedOut',
           baseline,
+          written: writtenOf(result),
         });
     // The load that differed first, when this result's own loads disagreed and the capture
     // matched in the end.
@@ -456,12 +472,13 @@ export default class DiopsisReporter implements Reporter {
       ...(this.options.shard ? { shard: this.options.shard } : {}),
       ...(this.options.acceptFrom ? { acceptFrom: this.options.acceptFrom } : {}),
       ...(interrupted ? { interrupted: true } : {}),
+      ...(this.unreadable ? { unreadable: true } : {}),
       snapshotDir: this.options.snapshotDir,
       totals: {
         ...totalsFor(ordered),
         ...(this.options.carried ? { carried: this.options.carried.length } : {}),
       },
-      changedStories: changedStoriesOf(ordered),
+      changedStories: changedStoriesOf(ordered, this.options.mode),
       captures: ordered,
       ...(this.options.affected ? { affected: this.options.affected } : {}),
       ...(this.options.carried ? { carried: this.options.carried } : {}),
@@ -475,8 +492,8 @@ export default class DiopsisReporter implements Reporter {
       (summary.mode === 'run' && runResult.status === 'passed' && summary.changedStories.length > 0);
     if (this.unreadable) {
       process.stderr.write(
-        'Playwright gave the reporter test results without annotations, so no capture could be ' +
-          'judged. Diopsis needs @playwright/test 1.52 or later.\n',
+        'Some test results reached the reporter without the annotations Diopsis judges them by, ' +
+          'so those captures are missing from the report. Diopsis needs @playwright/test 1.52 or later.\n',
       );
     }
 
@@ -533,13 +550,16 @@ export default class DiopsisReporter implements Reporter {
       '',
     ];
 
+    const listedFrom = lines.length;
     for (const capture of ordered) {
       const newFindings = capture.accessibility?.new ?? 0;
       // A capture that neither needs review nor carries new findings prints nothing; an
       // audited capture in 'report' mode still prints its findings even when its pixels
       // matched, because the findings are the review.
       if (capture.status === 'unchanged' && !capture.unstable && newFindings === 0) continue;
-      if (capture.status !== 'unchanged' || capture.unstable) {
+      // A first update is all new baselines, and the count has already said so.
+      const counted = summary.mode === 'update' && capture.status === 'new';
+      if ((capture.status !== 'unchanged' && !counted) || capture.unstable) {
         // A pinned locale, not the machine's: the same run must print the same figures on
         // every machine it is pasted from.
         const detail = capture.unstable
@@ -576,7 +596,7 @@ export default class DiopsisReporter implements Reporter {
       }
     }
 
-    if (counts.length > 1 || totals.unstable > 0 || a11yStories.size > 0) lines.push('');
+    if (lines.length > listedFrom) lines.push('');
     lines.push(`  report   ${show(reportPath)}`, `  summary  ${show(summaryPath)}`);
 
     if (summary.changedStories.length > 0 && summary.mode === 'run') {
