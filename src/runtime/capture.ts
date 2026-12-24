@@ -546,8 +546,9 @@ async function stateTarget(page: Page, selector: string): Promise<Locator> {
  * `hover` moves the pointer onto the target; `focus` focuses it after pressing and releasing
  * Shift, because `:focus-visible` follows the browser's focus modality and an element focused
  * from a script shows that styling only once a key has gone down — Shift being the one no
- * story listens for; `active` presses the target's centre and leaves the button down, since
- * releasing it is what ends `:active` — the release is `releaseState`'s, after the assertion.
+ * story listens for; `active` scrolls the target into view, presses its centre and leaves
+ * the button down, since releasing it is what ends `:active` — the release is
+ * `releaseState`'s, after the assertion.
  */
 export async function applyState(page: Page, state: InteractionState): Promise<void> {
   const target = await stateTarget(page, state.selector);
@@ -557,6 +558,11 @@ export async function applyState(page: Page, state: InteractionState): Promise<v
     await page.keyboard.press('Shift');
     await target.focus();
   } else {
+    if (!(await target.boundingBox())) {
+      throw new StoryRenderError('State target not found', state.selector);
+    }
+    // `hover` and `focus` scroll to their target; the raw mouse only reaches what is on screen.
+    await target.scrollIntoViewIfNeeded();
     const box = await target.boundingBox();
     if (!box) throw new StoryRenderError('State target not found', state.selector);
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);

@@ -92,7 +92,8 @@ export const Primary = {
 ```
 
 Each state is its own capture and baseline, at every width and mode. Focus arrives the way a
-keyboard user's does, so `:focus-visible` styles show.
+keyboard user's does, so `:focus-visible` styles show. An element outside the visible part of the
+page is scrolled into view first.
 
 ### Per-story tolerance
 
