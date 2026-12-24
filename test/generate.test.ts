@@ -485,15 +485,18 @@ describe('generateProject load sharing', () => {
     assert.match(spec, /shareLoad\(page, capture, compare, baselineBytes \?\? readFileSync\(capture\.baselinePath\)\)/);
   });
 
-  it('judges a shared load on the baseline\'s own pixels, never through the comparator', async () => {
+  it('judges a shared load pixel by pixel on the threshold, never through the comparator', async () => {
     const { spec } = await generated();
-    const exact = spec.indexOf('if (exact) {');
+    const shared = spec.indexOf('if (shared) {');
     const comparator = spec.indexOf('await expect(page).toHaveScreenshot(');
-    assert.ok(exact > 0 && exact < comparator, 'the exact shot returns before the comparator');
+    assert.ok(shared > 0 && shared < comparator, 'the shared shot returns before the comparator');
+    // The threshold is the capture's own, and neither pixel allowance reaches the judgement.
     assert.match(
-      spec.slice(exact, comparator),
-      /if \(bytes\.equals\(baselineBytes\)\) return true;[\s\S]*return samePixels\(bytes, baselineBytes\);/,
+      spec.slice(shared, comparator),
+      /if \(bytes\.equals\(baselineBytes\)\) return true;[\s\S]*return sameWithin\(bytes, baselineBytes, compare\.threshold\);/,
     );
+    assert.doesNotMatch(spec.slice(shared, comparator), /maxDiffPixel/);
+    assert.match(spec, /import \{ sameWithin \} from "file:.*compare\.js"/);
     assert.match(spec, /if \(await shoot\(page, capture, compare, baselineBytes, timing, true\)\) return timing;/);
   });
 

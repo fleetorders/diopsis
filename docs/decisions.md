@@ -795,15 +795,16 @@ written by another browser build can differ in bytes for equal pixels and takes 
 **Decision:** The generated spec catches the comparator's failure, records its message on the
 result, and retakes the capture from a fresh load of the same page, up to `stabilize.retries`
 times (D-032). The test passes. The reporter classifies what was recorded: the last load
-decides, and an earlier load that differed makes a match unstable. The record stands when
-the audit in `fail` mode fails the test after the comparison. A retake that fails before its
+decides, and an earlier load that differed makes a match unstable. The record stands when the
+audit in `fail` mode fails the test after the comparison. A retake that fails before its
 comparison is a failure like any other, reported by its own error with a line saying that an
-earlier load differed, and without that load's images, which `accept` would otherwise take.
-When anything needs review it fails the run through the reporter's own end-of-run status, so
-the exit code is what it was. Anything that is not a comparison verdict (a story that will not
-render, a crashed page, a timeout) still fails its test and is retried by Playwright as before. `update` records
-nothing: a comparison that throws there fails the update. The comparator only ever runs on a
-fresh load: a load shared between widths is judged on exact pixels and records nothing (D-053).
+earlier load differed, and without that load's images, which `accept` would otherwise take. When
+anything needs review it fails the run through the reporter's own end-of-run status, so the exit
+code is what it was. Anything that is not a comparison verdict (a story that will not render, a
+crashed page, a timeout) still fails its test and is retried by Playwright as before. `update`
+records nothing: a comparison that throws there fails the update. The comparator only ever runs
+on a fresh load: a load shared between widths is judged on the per-pixel threshold alone and
+records nothing (D-053).
 
 **Why:** Playwright replaces a worker after any failed test, so every changed capture cost a
 browser start, and its retake ran in yet another browser. With 20 of the 72 captures of D-050's benchmark changed,
@@ -850,45 +851,52 @@ counts only through a quota.
 
 ## D-053 — The widths of one story share a page load
 
-**Decision:** In a `run`, the plain captures of one story and mode, the ones with no
-interaction state, are taken by one worker in order, narrowest first. The first loads the
-story; each wider one resizes the page the capture before it left and waits as it would after
-a load, with requests and timers watched from before the resize. A capture taken that way
-stands only when its screenshot is the baseline pixel for pixel, by equal bytes or by equal
-decoded pixels: no tolerance is applied to it and the comparator never runs on it. Anything
-else, be it one differing pixel or a resize that throws, is discarded: the capture is loaded
-fresh and judged exactly as before, and that load is its first, not a retake (D-032, D-051).
-A capture with no baseline, an interaction state, a test Playwright retries and everything in
-`update` load fresh. `shareLoads: false` loads every capture fresh.
+**Decision:** In a `run`, the plain captures of one story and mode, the ones with no interaction
+state, are taken by one worker in order, narrowest first. The first loads the story; each wider
+one resizes the page the capture before it left and waits as it would after a load, with
+requests and timers watched from before the resize. A capture taken that way stands only when
+its screenshot is the baseline's size and no pixel of it is further from the baseline's than
+`compare.threshold`, the per-pixel colour tolerance, allows. Nothing else is forgiven: the
+allowance for a number or a share of differing pixels is never applied to it, an anti-aliased
+pixel counts like any other, and the comparator never runs on it. A threshold of `0` asks for
+the baseline pixel for pixel. Anything else, be it one pixel over the threshold or a resize that
+throws, is discarded: the capture is loaded fresh and judged exactly as before, and that load is
+its first, not a retake (D-032, D-051). A capture with no baseline, an interaction state, a test
+Playwright retries and everything in `update` load fresh. `shareLoads: false` loads every
+capture fresh.
 
-**Why:** on a machine with few CPUs a large part of a capture is the preview starting again
-in a document the page already held: the same story and globals at another width. What makes
-sharing that document safe is that a shared load can only confirm. It says unchanged when the
-picture is identical to the one a fresh load produced for the baseline, and every other
-verdict (changed, unstable, new, failed) still comes from a fresh load, so tolerances, retakes
-and the images in the report mean what they meant.
-On Storybooks of public component libraries, in the pinned Playwright image held to two CPUs
-with one worker, verifying unchanged at two and at three widths took about a quarter less CPU:
-more where stories render quickly, less where a story's time is its waits, which a resize pays
-as a load does. A run with `shareLoads: false` against one without measures it on any Storybook,
-and `timing` in `summary.json` says which captures loaded nothing and which were discarded.
-Sharing further was tried and rejected: letting interaction states reuse the page, or the other
-stories of a file, each hid a change planted to be found, and widths alone hid none.
+**Why:** on a machine with few CPUs a large part of a capture is the preview starting again in a
+document the page already held: the same story and globals at another width. What makes sharing
+that document safe is that a shared load can only confirm. It says unchanged when no pixel of
+the picture is over the threshold against the one a fresh load produced for the baseline: a
+picture the comparator passes whatever its other limits are, because it counts pixels by the
+same colour distance. Every other verdict (changed, unstable, new, failed) still comes from a
+fresh load, so retakes and the images in the report mean what they meant. The rule is the
+threshold and not equal pixels because text and gradients can come out a few faint pixels apart
+from one render to the next: held to equal pixels, a Storybook that renders that way lost a
+large part of its shared loads to differences no comparison reports. On Storybooks of public
+component libraries, in the pinned Playwright image held to two CPUs with one worker, verifying
+unchanged at two and at three widths took about a quarter less CPU: more where stories render
+quickly, less where a story's time is its waits, which a resize pays as a load does. A run with
+`shareLoads: false` against one without measures it on any Storybook, and `timing` in
+`summary.json` says which captures loaded nothing and which were discarded. Sharing further was
+tried and rejected: letting interaction states reuse the page, or the other stories of a file,
+each hid a change planted to be found, and widths alone hid none.
 
 **Consequences:** one kind of change can pass unseen: one that shows only when the story loads
 at the wider width and that a resize does not bring out, such as new code that reads the
-window's width once at startup. Loaded narrow and resized, that story still equals its old
+window's width once at startup. Loaded narrow and resized, that story still matches its old
 baseline. None of the planted changes was of this kind, which says it is rare, not impossible;
 `shareLoads: false` is the answer where it matters. The reverse costs time, not correctness: a
-story that already reads its width once never equals its baseline from a shared load, so every
+story that already reads its width once never matches its baseline from a shared load, so every
 run pays for the attempt and then loads fresh, and `timing.discarded` in `summary.json` names
-those captures. So does a story whose pixels differ a little from one load to the next, within
-what the tolerance absorbs on a fresh load: its shared load is discarded whenever that shows.
-The accessibility audit runs on a story's first width and puts its library into the page, so
-that load is not handed on: with the audit on, two widths share nothing and the third width is
-the first to gain, a saving that was not measured. A story's widths are one unit of work for one
-worker and no longer spread over workers. After a test that fails, Playwright moves the rest of
-its group to a new worker, which holds no load to share. A shared attempt does not spend the
-capture's timeout: the deadline moves out by one timeout while it runs and is then set to the
-timeout plus what the attempt took, so the load that judges the capture has what it would have
-had without sharing.
+those captures. So does a story that puts a pixel or two over the threshold from one load to the
+next, which the pixel allowance absorbs on a fresh load: its shared load is discarded whenever
+that shows. The accessibility audit runs on a story's first width and puts its library into the
+page, so that load is not handed on: with the audit on, two widths share nothing and the third
+width is the first to gain, a saving that was not measured. A story's widths are one unit of
+work for one worker and no longer spread over workers. After a test that fails, Playwright moves
+the rest of its group to a new worker, which holds no load to share. A shared attempt does not
+spend the capture's timeout: the deadline moves out by one timeout while it runs and is then set
+to the timeout plus what the attempt took, so the load that judges the capture has what it would
+have had without sharing.
