@@ -164,6 +164,16 @@ await writeFile(path.join(work, 'states.html'), `<!doctype html><meta charset=ut
 background:#eeeeee}button:hover{background:#ff8800}button:focus-visible{background:#0088ff}
 button:active{background:#ff00ff}</style>
 <div id="storybook-root"><button id="b">go</button></div>`);
+// The same button where the first screenful does not reach: far down the page, and inside a
+// container that scrolls on its own.
+const statesBelow = (body) => `<!doctype html><meta charset=utf-8>
+<style>body{margin:0}button{display:block;margin:60px;border:0;width:120px;height:40px;
+background:#eeeeee}button:active{background:#ff00ff}</style>
+<div id="storybook-root">${body}</div>`;
+await writeFile(path.join(work, 'states-below.html'),
+  statesBelow('<div style="height:3000px"></div><button id="b">go</button>'));
+await writeFile(path.join(work, 'states-scroller.html'),
+  statesBelow('<div style="height:200px;overflow:auto"><div style="height:900px"></div><button id="b">go</button></div>'));
 
 // The accessibility audit's two pages: one with violations a real audit must catch — an
 // image without alternate text, a button without an accessible name — and one without.
@@ -381,6 +391,18 @@ try {
     const released = await colour();
     check('the cleanup releases the press and parks the pointer clear',
       released === 'rgb(238, 238, 238)', released);
+
+    // Hover and focus scroll their target into view on their own; a press has to as well.
+    for (const [where, file] of [
+      ['below the fold', 'states-below'],
+      ['inside a scrolled container', 'states-scroller'],
+    ]) {
+      await openStory(p, `${server.url}/${file}.html`, defaultConfig.stabilize);
+      await applyState(p, { name: 'active', action: 'active', selector: '#b' });
+      const reached = await colour();
+      check(`a target ${where} is pressed`, reached === 'rgb(255, 0, 255)', reached);
+      await releaseState(p);
+    }
 
     await open();
     let missing;
