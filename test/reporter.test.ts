@@ -1167,4 +1167,44 @@ describe('DiopsisReporter recorded differences', () => {
     const untimed = summary.captures.find((c) => c.storyId === 'b--two' && c.width === 320);
     assert.equal(untimed?.timing, undefined);
   });
+
+  it('carries a shared load as no load at all, and a discarded one beside the fresh load', async () => {
+    const { reporter, outputDir } = await setup();
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        result({
+          status: 'passed',
+          annotations: [
+            { type: 'diopsis-baseline', description: 'present' },
+            {
+              type: 'diopsis-timing',
+              description: JSON.stringify({ load: 0, settle: 41, shot: 30, compare: 0 }),
+            },
+          ],
+        }),
+      );
+      reporter.onTestEnd(
+        testTitled('b--two @320'),
+        result({
+          status: 'passed',
+          annotations: [
+            { type: 'diopsis-baseline', description: 'present' },
+            {
+              type: 'diopsis-timing',
+              description: JSON.stringify({ load: 110, settle: 80, shot: 30, compare: 0, discarded: 95.6 }),
+            },
+          ],
+        }),
+      );
+      await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+    const summary = await summaryAt(outputDir);
+    const shared = summary.captures.find((c) => c.storyId === 'a--one' && c.width === 320);
+    assert.deepEqual(shared?.timing, { load: 0, settle: 41, shot: 30, compare: 0 });
+    assert.equal(shared?.status, 'unchanged');
+    const fresh = summary.captures.find((c) => c.storyId === 'b--two' && c.width === 320);
+    assert.deepEqual(fresh?.timing, { load: 110, settle: 80, shot: 30, compare: 0, discarded: 96 });
+    assert.equal(fresh?.status, 'unchanged');
+  });
 });

@@ -658,6 +658,9 @@ export interface OpenTiming {
   settle: number;
 }
 
+/** How long a resized window is given to report its new size before the waits start anyway. */
+export const RESIZE_TIMEOUT_MS = 2000;
+
 /** Navigate to a story and leave the page ready to be photographed. */
 export async function openStory(
   page: Page,
@@ -679,6 +682,41 @@ export async function openStory(
       load: Math.round(loaded - started),
       settle: Math.round(performance.now() - loaded),
     };
+  } finally {
+    requests?.dispose();
+  }
+}
+
+/**
+ * Lay an opened story out at another size and leave it ready to be photographed. The page
+ * keeps its document, so nothing is loaded and `load` is zero; the resize is counted with
+ * the waits (docs/decisions.md, D-053).
+ *
+ * Requests and timers are watched from before the resize, and the waits begin only once the
+ * window has the new size and a frame has passed: a resize event and a media query's change
+ * are dispatched ahead of a frame's animation callbacks, so by then every listener the page
+ * has for them has run, and what they started — a fetch, a debounced measurement — is
+ * waited for as a load's would be.
+ */
+export async function resizeStory(
+  page: Page,
+  size: { width: number; height: number },
+  options: StabilizeOptions,
+): Promise<OpenTiming> {
+  const started = performance.now();
+  const requests = options.waitForNetworkIdle ? await trackRequests(page) : undefined;
+  try {
+    await page.setViewportSize(size);
+    // A window that never reports the size is photographed as it is; the picture then
+    // decides, as it does for every shared load.
+    await page
+      .waitForFunction((width: number) => window.innerWidth === width, size.width, {
+        timeout: Math.min(options.settleTimeout, RESIZE_TIMEOUT_MS),
+      })
+      .catch(() => undefined);
+    await nextPaint(page);
+    await stabilize(page, options, requests);
+    return { load: 0, settle: Math.round(performance.now() - started) };
   } finally {
     requests?.dispose();
   }
