@@ -434,6 +434,103 @@ describe('generateProject with the accessibility audit', () => {
   });
 });
 
+describe('generateProject load sharing', () => {
+  async function generated(config = resolveConfig(), mode?: 'update') {
+    const root = await scratch();
+    const { captures } = resolveMatrix(stories, config, 'linux-x64');
+    const project = await generateProject({
+      root,
+      config,
+      captures,
+      baseUrl: 'http://x',
+      ...(mode ? { mode } : {}),
+    });
+    return {
+      plan: JSON.parse(await readFile(project.planPath, 'utf8')) as { shareLoads: boolean },
+      spec: await readFile(path.join(project.dir, 'diopsis.spec.js'), 'utf8'),
+    };
+  }
+
+  it('shares loads in a run by default, never in an update, and not when switched off', async () => {
+    assert.equal((await generated()).plan.shareLoads, true);
+    assert.equal((await generated(resolveConfig(), 'update')).plan.shareLoads, false);
+    assert.equal((await generated(resolveConfig({ shareLoads: false }))).plan.shareLoads, false);
+  });
+
+  it('groups the plain captures of one story and mode, in order, only when sharing', async () => {
+    const { spec } = await generated();
+    // The groups are built from the plan only when it shares; without them every capture is
+    // declared on its own, as it was.
+    assert.match(spec, /if \(plan\.shareLoads\) \{\n\s+for \(const capture of plan\.captures\) \{\n\s+if \(capture\.state\) continue;/);
+    assert.match(spec, /JSON\.stringify\(\[capture\.storyId, capture\.mode \?\? null\]\)/);
+    assert.match(spec, /if \(!group \|\| group\.length < 2\) \{\n\s+declare\(capture\);/);
+    // One worker, in order, narrowest first: the file itself stays parallel.
+    assert.match(
+      spec,
+      /test\.describe\(\(\) => \{\n\s+test\.describe\.configure\(\{ mode: 'default' \}\);\n\s+for \(const member of \[\.\.\.group\]\.sort\(\(one, two\) => one\.width - two\.width\)\) declare\(member\);/,
+    );
+    assert.match(spec, /test\.describe\.configure\(\{ mode: 'parallel' \}\);/);
+  });
+
+  it('reuses a load only for a wider capture of the same page, with a baseline, on a first attempt', async () => {
+    const { spec } = await generated();
+    assert.match(spec, /import \{[^}]*\bresizeStory\b[^}]*\} from "file:.*capture\.js"/);
+    // Taken before anything can fail, so only the capture that ends on a load hands it on.
+    assert.match(spec, /const held = loaded;\n\s+loaded = null;/);
+    assert.match(
+      spec,
+      /plan\.shareLoads && held && held\.page === page && held\.url === url &&\n\s+held\.width < capture\.width && baseline === 'present' && !capture\.state &&\n\s+test\.info\(\)\.retry === 0/,
+    );
+    // With recompressed baselines the bytes are still read: the pixels decide.
+    assert.match(spec, /shareLoad\(page, capture, compare, baselineBytes \?\? readFileSync\(capture\.baselinePath\)\)/);
+  });
+
+  it('judges a shared load on the baseline\'s own pixels, never through the comparator', async () => {
+    const { spec } = await generated();
+    const exact = spec.indexOf('if (exact) {');
+    const comparator = spec.indexOf('await expect(page).toHaveScreenshot(');
+    assert.ok(exact > 0 && exact < comparator, 'the exact shot returns before the comparator');
+    assert.match(
+      spec.slice(exact, comparator),
+      /if \(bytes\.equals\(baselineBytes\)\) return true;[\s\S]*return samePixels\(bytes, baselineBytes\);/,
+    );
+    assert.match(spec, /if \(await shoot\(page, capture, compare, baselineBytes, timing, true\)\) return timing;/);
+  });
+
+  it('loads fresh when the shared load is not the baseline, as the capture\'s first load', async () => {
+    const { spec } = await generated();
+    const attempt = spec.indexOf('timing = await shareLoad(');
+    const freshLoad = spec.indexOf('timing = { ...(await openStory(page, url, plan.stabilize)), shot: 0, compare: 0 };');
+    const firstShot = spec.indexOf('matched = await shoot(');
+    const differences = spec.indexOf('differences.push(matched);');
+    assert.ok(attempt > 0 && attempt < freshLoad, 'the shared attempt comes before any load');
+    assert.ok(freshLoad < firstShot && firstShot < differences, 'the fresh load is shot before anything is recorded');
+    // Nothing of the discarded attempt is recorded but its time, which the capture gets back.
+    assert.match(spec.slice(attempt, freshLoad), /if \(limit > 0\) test\.setTimeout\(limit \+ spent\);\n\s+if \(!timing\) discarded = spent;/);
+    // The deadline moves out before the attempt, so the attempt cannot end the test, and a
+    // test with no timeout is given none.
+    assert.match(spec.slice(0, attempt), /const limit = test\.info\(\)\.timeout;\n\s+if \(limit > 0\) test\.setTimeout\(limit \* 2\);\n\s+$/);
+    assert.doesNotMatch(spec.slice(attempt, freshLoad), /differences/);
+    assert.match(spec, /if \(discarded !== undefined\) timing\.discarded = discarded;/);
+    assert.match(spec, /test\.info\(\)\.annotations\.length = noted;/);
+    // A page that crashed under the attempt is an error, not a picture to fall back from.
+    assert.match(spec, /\} catch \(error\) \{\n\s+\/\/ A page that crashed.*\n\s+if \(page\.isClosed\(\)\) throw error;/);
+    // A shared capture that matched is not shot again.
+    assert.match(spec, /let matched = shared \? true : undefined;/);
+    assert.match(spec, /if \(!shared\) \{\n\s+matched = await shoot\(page, capture, compare, baselineBytes, timing\);/);
+  });
+
+  it('hands a load on only from a plain capture the audit did not run on', async () => {
+    const { spec } = await generated();
+    const guardExit = spec.indexOf("type: 'diopsis-timing', description: JSON.stringify(timing)");
+    assert.match(spec, /const auditing = performance\.now\(\);\n\s+audited = true;/);
+    assert.match(
+      spec.slice(guardExit),
+      /if \(plan\.shareLoads && !capture\.state && !audited\) \{\n\s+loaded = \{ page, url, width: capture\.width \};/,
+    );
+  });
+});
+
 describe('generateProject comparison', () => {
   async function planOf(config = resolveConfig(), mode?: 'update') {
     const root = await scratch();

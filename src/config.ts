@@ -98,6 +98,13 @@ export interface DiopsisConfig {
    * code; `'fail'` fails a run with new findings like a change (docs/decisions.md, D-042).
    */
   accessibility: AccessibilityMode;
+  /**
+   * Whether the widths of one story share a page load: the story loads once and the page is
+   * resized for each wider capture. A capture taken that way stands only when it is the
+   * baseline pixel for pixel; anything else is loaded fresh and judged as it always was
+   * (docs/decisions.md, D-053). `false` loads every capture fresh.
+   */
+  shareLoads: boolean;
   /** Per-capture timeout in ms. */
   timeout: number;
   /**
@@ -142,6 +149,7 @@ export const defaultConfig: DiopsisConfig = {
   compress: 'off',
   affected: 'all',
   accessibility: 'off',
+  shareLoads: true,
   timeout: 30_000,
   outputDir: '.diopsis',
 };
@@ -340,6 +348,9 @@ export function validateConfig(config: DiopsisConfig): string[] {
     problems.push(
       `workers must be a positive integer or a percentage like "50%" (got ${show(config.workers)})`,
     );
+  }
+  if (typeof config.shareLoads !== 'boolean') {
+    problems.push(`shareLoads must be true or false (got ${show(config.shareLoads)})`);
   }
   if (typeof config.fullPage !== 'boolean') {
     problems.push(`fullPage must be true or false (got ${show(config.fullPage)})`);

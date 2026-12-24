@@ -30,7 +30,7 @@ try {
   process.exit(1);
 }
 
-const { applyState, auditAccessibility, componentClip, openStory, releaseState, StoryRenderError } = await import('../src/runtime/capture.ts');
+const { applyState, auditAccessibility, componentClip, openStory, releaseState, resizeStory, StoryRenderError } = await import('../src/runtime/capture.ts');
 const { serveStatic } = await import('../src/server.ts');
 const { defaultConfig } = await import('../src/config.ts');
 const { resolveAxePath } = await import('../src/accessibility.ts');
@@ -325,6 +325,50 @@ try {
   const seen = await shared.locator('#out').textContent();
   check('a reused page starts each story with empty storage', seen === ',,,', seen);
   await context.close();
+
+  // resizeStory: a story's next width, laid out on the load already in the page
+  // (docs/decisions.md, D-053). What the resize starts is waited for as a load's work is.
+  {
+    await writeFile(path.join(work, 'resize-fetch.html'), page(`
+      addEventListener('resize', () => setTimeout(() => fetch('./data.json').then(r => r.json())
+        .then(j => { document.getElementById('out').textContent = 'resized ' + innerWidth + ' ' + j.ok; }), 300));
+      document.getElementById('out').textContent = 'loaded ' + innerWidth;`));
+    await writeFile(path.join(work, 'resize-media.html'), page(`
+      matchMedia('(min-width: 600px)').addEventListener('change', (event) => setTimeout(() => {
+        document.getElementById('out').textContent = 'wide ' + event.matches; }, 300));
+      document.getElementById('out').textContent = 'narrow';`));
+    const narrow = { width: 320, height: 900 };
+    const wide = { width: 768, height: 900 };
+    const context = await browser.newContext({ viewport: narrow });
+    const p = await context.newPage();
+    try {
+      await openStory(p, `${server.url}/resize-fetch.html`, defaultConfig.stabilize);
+      const loaded = await p.locator('#out').textContent();
+      const timing = await resizeStory(p, wide, defaultConfig.stabilize);
+      const resized = await p.locator('#out').textContent();
+      check('a fetch a resize starts behind a 300 ms timer is waited for',
+        loaded === 'loaded 320' && resized === 'resized 768 true', `${loaded} → ${resized}`);
+      check('a resize is timed as waits alone, with no load',
+        timing.load === 0 && timing.settle >= 300, JSON.stringify(timing));
+
+      await p.setViewportSize(narrow);
+      await openStory(p, `${server.url}/resize-media.html`, defaultConfig.stabilize);
+      await resizeStory(p, wide, defaultConfig.stabilize);
+      const media = await p.locator('#out').textContent();
+      check('a timer a media query change starts is waited for', media === 'wide true', media);
+
+      // Measured like a load's cost above: against the same resize without the network wait.
+      const settle = async (options) => {
+        await p.setViewportSize(narrow);
+        await openStory(p, `${server.url}/static.html`, defaultConfig.stabilize);
+        return (await resizeStory(p, wide, options)).settle;
+      };
+      const idle = (await settle(defaultConfig.stabilize)) - (await settle(bare));
+      check('a resize with nothing pending is not held for a fixed window', idle < 300, `+${idle} ms`);
+    } finally {
+      await context.close();
+    }
+  }
 
   // componentClip: the geometry a component-scoped capture photographs.
   {

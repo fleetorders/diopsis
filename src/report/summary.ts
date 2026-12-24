@@ -30,19 +30,23 @@ export interface CaptureArtifacts {
  * Where one capture's time went, in whole milliseconds. `load` runs from clearing the previous
  * story to the parsed document, `settle` covers the waits after it, `shot` the state, clip and
  * screenshot, and `compare` the pixel comparison — zero when the screenshot's bytes equalled the
- * baseline's. `retake` is every fresh load a capture that differed was given, and `audit` the
- * accessibility audit; each is present only when it happened.
+ * baseline's. A capture taken from a load it shares with a narrower width loaded nothing: its
+ * `load` is zero and `settle` covers the resize. `discarded` is a shared load that did not show
+ * the baseline, before the fresh load the other phases then describe; `retake` is every fresh
+ * load a capture that differed was given, and `audit` the accessibility audit. Those three are
+ * present only when they happened.
  */
 export interface CaptureTiming {
   load: number;
   settle: number;
   shot: number;
   compare: number;
+  discarded?: number;
   retake?: number;
   audit?: number;
 }
 
-export const TIMING_KEYS = ['load', 'settle', 'shot', 'compare', 'retake', 'audit'] as const;
+export const TIMING_KEYS = ['load', 'settle', 'shot', 'compare', 'discarded', 'retake', 'audit'] as const;
 
 export interface CaptureResult {
   storyId: string;

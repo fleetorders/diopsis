@@ -31,6 +31,7 @@ Every config key, and the settings a story sets for itself with a `diopsis:` tag
 | `compare.threshold` | `0.2` | Per-pixel colour tolerance, 0–1 |
 | `compare.maxDiffPixelRatio` | `0.001` | Share of differing pixels tolerated |
 | `compare.maxDiffPixels` | unset | Number of differing pixels tolerated; with the ratio, the stricter applies |
+| `shareLoads` | `true` | A story loads once, at its narrowest width, and the page is resized for each wider one. A capture taken that way counts only when it is its baseline pixel for pixel; anything else is loaded fresh and compared as usual. `false` loads every capture fresh, which also catches a change that shows only when a story loads at a wider width |
 | `timeout` | `30000` | Per-capture timeout, ms |
 | `workers` | One per CPU the run may use, within its memory | Parallel workers: a count, or a percentage like `"50%"` of the CPUs the run may use. A container's CPU and memory limits count, not the host's |
 | `outputDir` | `.diopsis` | Where the report and summary are written |

@@ -85,9 +85,13 @@ downloaded from CI.
 `timing` says where a photographed capture's time went, in whole milliseconds: `load` from
 clearing the previous story to the parsed document, `settle` for the waits after it, `shot`
 for the interaction state, clip and screenshot, and `compare` for the pixel comparison, which is
-`0` when the screenshot's bytes equalled the baseline's. `retake` is the time spent on fresh
-loads of a capture that differed, and `audit` the accessibility audit; each appears only when
-it happened. A capture that failed before it was photographed has no `timing`.
+`0` when the screenshot's bytes equalled the baseline's. A capture photographed from the load
+of a narrower width (`shareLoads`) loaded nothing: its `load` is `0`, and `settle` covers the
+resize and the waits after it. `discarded` is the time spent on such a shared load when it
+did not show the baseline, before the fresh load the other phases then describe. `retake` is
+the time spent on fresh loads of a capture that differed, and `audit` the accessibility audit.
+Those three appear only when they happened. A capture that failed before it was photographed
+has no `timing`.
 
 Two things are deliberate. `captures` lists every capture the run shot rather than only the changed
 ones, so a consumer can diff one run's coverage against another's; for a change-aware run that
