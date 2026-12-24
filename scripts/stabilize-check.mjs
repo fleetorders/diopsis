@@ -76,6 +76,19 @@ await writeFile(path.join(work, 'late-reveal.html'), page(`
   setTimeout(() => queueMicrotask(() => setTimeout(() => {
     document.getElementById('out').textContent = 'revealed';
   }, 450)), 200);`));
+// A story that throws: the preview shows the error, at once or after the wait has begun.
+const throwing = (delay) => `<!doctype html><meta charset=utf-8>
+<div id="error-message" hidden></div><div id="storybook-root"></div>
+<script>
+  const fail = () => {
+    const error = document.getElementById('error-message');
+    error.textContent = 'boom in the story';
+    error.hidden = false;
+  };
+  ${delay ? `setTimeout(fail, ${delay})` : 'fail()'};
+</script>`;
+await writeFile(path.join(work, 'throws.html'), throwing(0));
+await writeFile(path.join(work, 'throws-late.html'), throwing(400));
 // A cancelled timer is no longer pending.
 await writeFile(path.join(work, 'cleared.html'), page(`
   const t = setTimeout(() => {}, 400); clearTimeout(t);
@@ -224,6 +237,21 @@ try {
 
   const cleared = await cost('cleared.html');
   check('a cleared timer is not waited for', cleared < 300, `+${cleared} ms`);
+
+  // The late one is the case a single look before the wait misses: it then waited for content
+  // until the deadline and reported the timeout instead of the story's own error.
+  for (const [file, when] of [['throws.html', 'at once'], ['throws-late.html', 'after the wait began']]) {
+    let thrown;
+    try {
+      await open(file, { ...defaultConfig.stabilize, settleTimeout: 5000 });
+    } catch (error) {
+      thrown = error;
+    }
+    check(`a story that throws ${when} is reported by its own error`,
+      thrown instanceof StoryRenderError &&
+        thrown.message === 'Story failed to render: boom in the story',
+      thrown ? `${thrown.name}: ${thrown.message.split('\n')[0]}` : 'resolved');
+  }
 
   const played = await open('play-completes.html');
   check('a capture waits for the story to finish playing', played.text === 'played', played.text);
