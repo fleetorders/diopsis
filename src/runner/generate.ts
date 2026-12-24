@@ -428,14 +428,17 @@ function declare(capture) {
       held.width < capture.width && baseline === 'present' && !capture.state &&
       test.info().retry === 0
     ) {
+      // The attempt runs on time of its own. The deadline moves out by one timeout while it
+      // runs, so a slow attempt cannot end the test before the fresh load starts, and is then
+      // set to the timeout plus what the attempt took: the load that judges the capture has
+      // the whole timeout, as it would have had without sharing. No timeout stays none.
       const sharing = performance.now();
+      const limit = test.info().timeout;
+      if (limit > 0) test.setTimeout(limit * 2);
       timing = await shareLoad(page, capture, compare, baselineBytes ?? readFileSync(capture.baselinePath));
-      if (!timing) {
-        // The attempt's time is given back: the load that judges the capture has the whole
-        // timeout, as it would have had without sharing.
-        discarded = Math.round(performance.now() - sharing);
-        test.setTimeout(test.info().timeout + discarded);
-      }
+      const spent = Math.round(performance.now() - sharing);
+      if (limit > 0) test.setTimeout(limit + spent);
+      if (!timing) discarded = spent;
     }
     const shared = timing !== undefined;
     if (!timing) {

@@ -506,7 +506,10 @@ describe('generateProject load sharing', () => {
     assert.ok(attempt > 0 && attempt < freshLoad, 'the shared attempt comes before any load');
     assert.ok(freshLoad < firstShot && firstShot < differences, 'the fresh load is shot before anything is recorded');
     // Nothing of the discarded attempt is recorded but its time, which the capture gets back.
-    assert.match(spec.slice(attempt, freshLoad), /discarded = Math\.round\(performance\.now\(\) - sharing\);\n\s+test\.setTimeout\(test\.info\(\)\.timeout \+ discarded\);/);
+    assert.match(spec.slice(attempt, freshLoad), /if \(limit > 0\) test\.setTimeout\(limit \+ spent\);\n\s+if \(!timing\) discarded = spent;/);
+    // The deadline moves out before the attempt, so the attempt cannot end the test, and a
+    // test with no timeout is given none.
+    assert.match(spec.slice(0, attempt), /const limit = test\.info\(\)\.timeout;\n\s+if \(limit > 0\) test\.setTimeout\(limit \* 2\);\n\s+$/);
     assert.doesNotMatch(spec.slice(attempt, freshLoad), /differences/);
     assert.match(spec, /if \(discarded !== undefined\) timing\.discarded = discarded;/);
     assert.match(spec, /test\.info\(\)\.annotations\.length = noted;/);

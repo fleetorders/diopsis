@@ -1,4 +1,4 @@
-import type { Locator, Page } from '@playwright/test';
+import type { Locator, Page, Request } from '@playwright/test';
 import type { RawA11yViolation } from '../accessibility.ts';
 import type { StabilizeOptions } from '../config.ts';
 import type { InteractionState } from '../matrix.ts';
@@ -164,14 +164,17 @@ export async function trackRequests(page: Page): Promise<RequestTracker> {
     await page.addInitScript(timerProbe, TIMER_HORIZON_MS);
     probed.add(page);
   }
-  let inflight = 0;
+  // Requests are held by identity. One that began before this tracker listened still reports
+  // its end here, on a page that keeps its document across a resize, and that end must not be
+  // taken for the end of a request that is counted.
+  const pending = new Set<Request>();
   let lastChange = Date.now();
-  const started = (): void => {
-    inflight += 1;
+  const started = (request: Request): void => {
+    pending.add(request);
     lastChange = Date.now();
   };
-  const settled = (): void => {
-    inflight = Math.max(0, inflight - 1);
+  const settled = (request: Request): void => {
+    pending.delete(request);
     lastChange = Date.now();
   };
   page.on('request', started);
@@ -181,7 +184,7 @@ export async function trackRequests(page: Page): Promise<RequestTracker> {
     idle: async (quietMs, timeout) => {
       const giveUp = Date.now() + timeout;
       while (Date.now() < giveUp) {
-        if (inflight === 0 && Date.now() - lastChange >= quietMs) {
+        if (pending.size === 0 && Date.now() - lastChange >= quietMs) {
           const timers = await page
             .evaluate(() => {
               const probe = (window as unknown as Record<string, unknown>)['__diopsisTimers'];
@@ -197,7 +200,7 @@ export async function trackRequests(page: Page): Promise<RequestTracker> {
           const holding = quietHorizon ? timers.fresh : timers.pending;
           // A timer that just fired may have started a request the page has not reported yet.
           const sinceFired = quietHorizon ? timers.sinceFresh : timers.sinceFired;
-          if (holding === 0 && sinceFired >= quietMs && inflight === 0) {
+          if (holding === 0 && sinceFired >= quietMs && pending.size === 0) {
             return;
           }
         }

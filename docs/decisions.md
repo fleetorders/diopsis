@@ -888,6 +888,7 @@ The accessibility audit runs on a story's first width and puts its library into 
 that load is not handed on: with the audit on, two widths share nothing and the third width is
 the first to gain, a saving that was not measured. A story's widths are one unit of work for one
 worker and no longer spread over workers. After a test that fails, Playwright moves the rest of
-its group to a new worker, which holds no load to share. The time of a discarded attempt is
-added to the capture's timeout, so sharing cannot time out a capture that would have passed
-without it.
+its group to a new worker, which holds no load to share. A shared attempt does not spend the
+capture's timeout: the deadline moves out by one timeout while it runs and is then set to the
+timeout plus what the attempt took, so the load that judges the capture has what it would have
+had without sharing.
