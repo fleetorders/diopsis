@@ -100,8 +100,8 @@ export interface DiopsisConfig {
   accessibility: AccessibilityMode;
   /**
    * Whether the widths of one story share a page load: the story loads once and the page is
-   * resized for each wider capture. A capture taken that way stands only when it is the
-   * baseline pixel for pixel; anything else is loaded fresh and judged as it always was
+   * resized for each wider capture. A capture taken that way stands only when no pixel of it
+   * is over `compare.threshold`; anything else is loaded fresh and judged as it always was
    * (docs/decisions.md, D-053). `false` loads every capture fresh.
    */
   shareLoads: boolean;
