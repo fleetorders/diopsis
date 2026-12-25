@@ -11,7 +11,10 @@ COMMON_DIR=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) 
 # bare repo has no working tree, and a git older than 2.31 (no --path-format) yields an empty
 # COMMON_DIR — none of those layouts has a companion to find. The warning below covers the one
 # skip that should never be silent: a companion that exists but cannot run.
-COMPANION="${COMMON_DIR%/.git}/local/hooks/commit-msg"
+# An empty COMMON_DIR names no checkout, and none is looked for: derived from anyway, the path
+# would be /local/hooks/… — an absolute path at the filesystem root, outside every checkout.
+COMPANION=""
+[ -n "$COMMON_DIR" ] && COMPANION="${COMMON_DIR%/.git}/local/hooks/commit-msg"
 if [ -x "$COMPANION" ]; then
   "$COMPANION" "$@" || exit 1
 elif [ -e "$COMPANION" ]; then

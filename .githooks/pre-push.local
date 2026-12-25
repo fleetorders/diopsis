@@ -6,7 +6,10 @@
 # it would run is private to the machine that wrote it. (published-surface stub)
 COMMON_DIR=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || COMMON_DIR=""
 # The companion path derivation, and the layouts it covers, are documented in commit-msg.local.
-COMPANION="${COMMON_DIR%/.git}/local/hooks/pre-push"
+# An empty COMMON_DIR names no checkout, and none is looked for: derived from anyway, the path
+# would be /local/hooks/… — an absolute path at the filesystem root, outside every checkout.
+COMPANION=""
+[ -n "$COMMON_DIR" ] && COMPANION="${COMMON_DIR%/.git}/local/hooks/pre-push"
 if [ -x "$COMPANION" ]; then
   "$COMPANION" "$@" || exit 1
 elif [ -e "$COMPANION" ]; then
