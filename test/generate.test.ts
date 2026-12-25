@@ -577,8 +577,11 @@ describe('generateProject load sharing', () => {
     assert.match(spec, /const held = loaded;\n\s+loaded = null;/);
     assert.match(
       spec,
-      /plan\.shareLoads && held && held\.page === page && held\.url === url &&\n\s+held\.width < capture\.width && baseline === 'present' && !capture\.state &&\n\s+test\.info\(\)\.retry === 0/,
+      /plan\.shareLoads && held && held\.page === page && held\.url === url &&\n\s+held\.width < capture\.width && baseline === 'present' && !capture\.state &&\n\s+!\(capture\.a11y && plan\.accessibility !== 'off'\) && test\.info\(\)\.retry === 0/,
     );
+    // A capture the accessibility audit reads never shares while the audit is on: its slot is
+    // the first width as the story resolves them, its narrowest only when they ascend, and the
+    // audit reads the page a load at that width shows, not a resize.
     // With recompressed baselines the bytes are still read: the pixels decide.
     assert.match(spec, /shareLoad\(page, capture, compare, baselineBytes \?\? readFileSync\(capture\.baselinePath\), framing\)/);
   });

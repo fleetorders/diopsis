@@ -63,6 +63,9 @@
 - A capture that fails in an update without writing its baseline — a story with no baseline
   that times out, say — is recorded as failed instead of new, so a merged run fails the way the
   update itself did instead of passing it.
+- With the accessibility audit on, the audited capture always loads fresh. A project whose
+  widths are configured widest first had that capture audited on a page resized from the
+  narrowest width, not on the one a load at its own width shows.
 
 ## 0.4.0
 

@@ -468,8 +468,11 @@ function declare(capture) {
     // The page still holds the load of this story's narrower width: photograph that, resized,
     // before loading anything. Only a capture with a baseline to be equal to can share, never
     // an interaction state, and never a retry, which runs after the widths that followed it.
-    // The load is taken here whatever happens next, so nothing but the capture that ends on a
-    // load can hand it on.
+    // Nor a capture the accessibility audit reads while the audit is on: the audit judges the
+    // page a load at that width shows, not one a resize left. The slot is the story's first
+    // width as configured, which is not always its narrowest, so without this the audited
+    // capture could be the one photographed from a resize. The load is taken here whatever
+    // happens next, so nothing but the capture that ends on a load can hand it on.
     const held = loaded;
     loaded = null;
     let timing;
@@ -477,7 +480,7 @@ function declare(capture) {
     if (
       plan.shareLoads && held && held.page === page && held.url === url &&
       held.width < capture.width && baseline === 'present' && !capture.state &&
-      test.info().retry === 0
+      !(capture.a11y && plan.accessibility !== 'off') && test.info().retry === 0
     ) {
       // The attempt runs on time of its own. The deadline moves out by one timeout while it
       // runs, so a slow attempt cannot end the test before the fresh load starts, and is then

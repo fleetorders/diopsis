@@ -550,8 +550,8 @@ export function resolveMatrix(
     }
     owners.set(segment, story.id);
     for (const [index, width] of resolved.widths.entries()) {
-      // The audit's slot is the first width — widths arrive sorted, so the smallest — and
-      // one slot per mode beside the base one. State captures are never audited: the audit
+      // The audit's slot is the first width as the story resolves them, which is its smallest
+      // only when they arrive in ascending order, and one slot per mode beside the base one. State captures are never audited: the audit
       // reads the story as rendered, not with an element held hovered or pressed.
       const audit = !a11y.excluded && index === 0 ? { a11y: true as const } : {};
       // The layout audit reads every capture that is not a held interaction: a width is
