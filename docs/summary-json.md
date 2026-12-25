@@ -96,8 +96,9 @@ of a narrower width (`shareLoads`) loaded nothing: its `load` is `0`, and `settl
 resize and the waits after it. `discarded` is the time spent on such a shared load when it
 did not show the baseline, before the fresh load the other phases then describe. `retake` is
 the time spent on fresh loads of a capture that differed, and `audit` the accessibility audit.
-Those three appear only when they happened. A capture that failed before it was photographed
-has no `timing`.
+Those three appear only when they happened. A capture whose story never finished loading has no
+`timing`; one that failed after that — in the shot, a retake or an audit — keeps the phases
+measured before the failure, and a phase that failed reads `0`.
 
 Two things are deliberate. `captures` lists every capture the run shot rather than only the changed
 ones, so a consumer can diff one run's coverage against another's; for a change-aware run that

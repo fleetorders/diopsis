@@ -125,7 +125,10 @@ export interface CaptureResult {
    * from a width nothing measured (docs/decisions.md, D-054).
    */
   layout?: CaptureLayout;
-  /** Where the capture's time went; present on every capture the run photographed. */
+  /**
+   * Where the capture's time went; present on every capture whose story finished loading,
+   * photographed or not (docs/summary-json.md).
+   */
   timing?: CaptureTiming;
   artifacts: CaptureArtifacts;
 }
