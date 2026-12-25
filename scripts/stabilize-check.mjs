@@ -252,15 +252,21 @@ try {
   // until the deadline and reported the timeout instead of the story's own error.
   for (const [file, when] of [['throws.html', 'at once'], ['throws-late.html', 'after the wait began']]) {
     let thrown;
+    const throwing = Date.now();
     try {
       await open(file, { ...defaultConfig.stabilize, settleTimeout: 5000 });
     } catch (error) {
       thrown = error;
     }
-    check(`a story that throws ${when} is reported by its own error`,
+    // How soon matters as much as what: half of the bug is time. An implementation that
+    // notices the story's error only at the deadline, or on a slow poll, still throws the
+    // story's own error, so the capture must fail well before the settle timeout it was given.
+    const reported = Date.now() - throwing;
+    check(`a story that throws ${when} is reported by its own error, well before the settle timeout`,
       thrown instanceof StoryRenderError &&
-        thrown.message === 'Story failed to render: boom in the story',
-      thrown ? `${thrown.name}: ${thrown.message.split('\n')[0]}` : 'resolved');
+        thrown.message === 'Story failed to render: boom in the story' &&
+        reported < 2500,
+      thrown ? `${thrown.name}: ${thrown.message.split('\n')[0]} (+${reported} ms)` : 'resolved');
   }
 
   const played = await open('play-completes.html');
