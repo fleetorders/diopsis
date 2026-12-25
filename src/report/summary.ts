@@ -52,6 +52,28 @@ export interface CaptureLayout {
   measureFailed?: true;
 }
 
+/**
+ * Where one capture's time went, in whole milliseconds. `load` runs from clearing the previous
+ * story to the parsed document, `settle` covers the waits after it, `shot` the state, clip and
+ * screenshot, and `compare` the pixel comparison — zero when the screenshot's bytes equalled the
+ * baseline's. A capture taken from a load it shares with a narrower width loaded nothing: its
+ * `load` is zero and `settle` covers the resize. `discarded` is a shared load that did not show
+ * the baseline, before the fresh load the other phases then describe; `retake` is every fresh
+ * load a capture that differed was given, and `audit` the accessibility audit. Those three are
+ * present only when they happened.
+ */
+export interface CaptureTiming {
+  load: number;
+  settle: number;
+  shot: number;
+  compare: number;
+  discarded?: number;
+  retake?: number;
+  audit?: number;
+}
+
+export const TIMING_KEYS = ['load', 'settle', 'shot', 'compare', 'discarded', 'retake', 'audit'] as const;
+
 export interface CaptureResult {
   storyId: string;
   storyTitle: string;
@@ -100,9 +122,11 @@ export interface CaptureResult {
   /**
    * The layout audit's record at this capture's width, present only on a capture the run
    * measured — including when it found nothing, so a measured-clean width is told apart
-   * from a width nothing measured (docs/decisions.md, D-050).
+   * from a width nothing measured (docs/decisions.md, D-054).
    */
   layout?: CaptureLayout;
+  /** Where the capture's time went; present on every capture the run photographed. */
+  timing?: CaptureTiming;
   artifacts: CaptureArtifacts;
 }
 
@@ -164,6 +188,11 @@ export interface RunSummary {
   mergeBase?: string;
   /** Present (true) only when the Playwright run ended interrupted. */
   interrupted?: boolean;
+  /**
+   * Present (true) only when some results could not be read: those captures are missing from
+   * this summary, and the run failed.
+   */
+  unreadable?: boolean;
   snapshotDir: string;
   /**
    * Directory `accept` should read this run from, when it does not sit in the output
@@ -194,17 +223,28 @@ export interface RunSummary {
   carried?: CarriedCapture[];
 }
 
-// A deleted baseline needs a reviewer's eye as much as an added one; only the diff report
-// produces the status, so a run's counts are untouched by its presence here.
-const REVIEWABLE: ReadonlySet<CaptureStatus> = new Set<CaptureStatus>([
+/**
+ * The statuses a reviewer has to look at, in one list: the commands ask it through
+ * `needsReview`, and the report embeds it for its filters. A deleted baseline needs a
+ * reviewer's eye as much as an added one; only the diff report produces that status, so a
+ * run's counts are untouched by its presence here.
+ */
+export const REVIEWABLE_STATUSES: readonly CaptureStatus[] = [
   'changed',
   'new',
   'removed',
   'render-failed',
   'failed',
-]);
+];
 
-export function needsReview(status: CaptureStatus): boolean {
+const REVIEWABLE: ReadonlySet<CaptureStatus> = new Set(REVIEWABLE_STATUSES);
+
+/**
+ * Whether a capture waits on a reviewer. An update has already written the baselines it calls
+ * new or changed, so there only a capture that failed does.
+ */
+export function needsReview(status: CaptureStatus, mode: RunSummary['mode'] = 'run'): boolean {
+  if (mode === 'update' && (status === 'new' || status === 'changed')) return false;
   return REVIEWABLE.has(status);
 }
 
@@ -226,6 +266,8 @@ export interface ClassifyInput {
   timedOut?: boolean;
   /** Baseline existence recorded by the generated spec, when the spec got that far. */
   baseline?: 'present' | 'missing';
+  /** What an update did to the baseline, recorded by the generated spec; absent in a run. */
+  written?: 'new' | 'changed' | 'unchanged';
 }
 
 /** Turn a Playwright result into the state a reviewer actually cares about. */
@@ -234,7 +276,8 @@ export function classify(input: ClassifyInput): {
   diffPixels?: number;
   diffRatio?: number;
 } {
-  if (input.passed) return { status: 'unchanged' };
+  // An update passes whatever it writes, so only the spec's record says what that was.
+  if (input.passed) return { status: input.written ?? 'unchanged' };
 
   // A timeout produced no screenshot at all, whatever the baseline state says.
   if (input.timedOut) return { status: 'failed' };
@@ -317,13 +360,16 @@ export function totalsFor(captures: CaptureResult[]): RunTotals {
   return totals;
 }
 
-export function changedStoriesOf(captures: CaptureResult[]): string[] {
+export function changedStoriesOf(
+  captures: CaptureResult[],
+  mode: RunSummary['mode'] = 'run',
+): string[] {
   const ids = new Set<string>();
   for (const capture of captures) {
     // A capture that did not run needs a re-run, not a review; an interrupted run must
     // not advertise changes to accept from what it never compared.
     if (capture.error === NOT_RUN) continue;
-    if (needsReview(capture.status)) ids.add(capture.storyId);
+    if (needsReview(capture.status, mode)) ids.add(capture.storyId);
   }
   return [...ids].sort();
 }

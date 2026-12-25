@@ -1,4 +1,4 @@
-import type { ElementHandle, Locator, Page } from '@playwright/test';
+import type { ElementHandle, Locator, Page, Request } from '@playwright/test';
 import type { RawA11yViolation } from '../accessibility.ts';
 import type { StabilizeOptions } from '../config.ts';
 import type { Box, MeasuredElement, PageGeometry } from '../layout.ts';
@@ -165,14 +165,17 @@ export async function trackRequests(page: Page): Promise<RequestTracker> {
     await page.addInitScript(timerProbe, TIMER_HORIZON_MS);
     probed.add(page);
   }
-  let inflight = 0;
+  // Requests are held by identity. One that began before this tracker listened still reports
+  // its end here, on a page that keeps its document across a resize, and that end must not be
+  // taken for the end of a request that is counted.
+  const pending = new Set<Request>();
   let lastChange = Date.now();
-  const started = (): void => {
-    inflight += 1;
+  const started = (request: Request): void => {
+    pending.add(request);
     lastChange = Date.now();
   };
-  const settled = (): void => {
-    inflight = Math.max(0, inflight - 1);
+  const settled = (request: Request): void => {
+    pending.delete(request);
     lastChange = Date.now();
   };
   page.on('request', started);
@@ -182,7 +185,7 @@ export async function trackRequests(page: Page): Promise<RequestTracker> {
     idle: async (quietMs, timeout) => {
       const giveUp = Date.now() + timeout;
       while (Date.now() < giveUp) {
-        if (inflight === 0 && Date.now() - lastChange >= quietMs) {
+        if (pending.size === 0 && Date.now() - lastChange >= quietMs) {
           const timers = await page
             .evaluate(() => {
               const probe = (window as unknown as Record<string, unknown>)['__diopsisTimers'];
@@ -198,7 +201,7 @@ export async function trackRequests(page: Page): Promise<RequestTracker> {
           const holding = quietHorizon ? timers.fresh : timers.pending;
           // A timer that just fired may have started a request the page has not reported yet.
           const sinceFired = quietHorizon ? timers.sinceFresh : timers.sinceFired;
-          if (holding === 0 && sinceFired >= quietMs && inflight === 0) {
+          if (holding === 0 && sinceFired >= quietMs && pending.size === 0) {
             return;
           }
         }
@@ -308,20 +311,24 @@ export async function stabilize(
 ): Promise<void> {
   const budget = deadline(options.settleTimeout);
 
-  const error = page.locator('#error-message');
-  if (await error.isVisible().catch(() => false)) {
-    throw new StoryRenderError('Story failed to render', (await error.innerText()).trim());
-  }
-
-  // The render root must have a laid-out child, not merely be present.
-  await page.waitForFunction(
+  // The render root must have a laid-out child, not merely be present. A story that throws
+  // never gets one: the preview shows its error instead, whenever the throw comes, so the wait
+  // ends on either.
+  const outcome = await page.waitForFunction(
     (roots: readonly string[]) => {
+      const error = document.querySelector<HTMLElement>('#error-message');
+      if (error) {
+        const { width, height } = error.getBoundingClientRect();
+        if (width > 0 && height > 0 && getComputedStyle(error).visibility === 'visible') {
+          return { error: error.innerText.trim() };
+        }
+      }
       for (const selector of roots) {
         const root = document.querySelector(selector);
         if (!root) continue;
         for (const child of Array.from(root.children)) {
           const rect = child.getBoundingClientRect();
-          if (rect.width > 0 || rect.height > 0) return true;
+          if (rect.width > 0 || rect.height > 0) return { error: null };
         }
       }
       return false;
@@ -329,6 +336,10 @@ export async function stabilize(
     RENDER_ROOTS,
     { timeout: budget.left() || 1 },
   );
+  const shown = await outcome.jsonValue();
+  if (shown && shown.error !== null) {
+    throw new StoryRenderError('Story failed to render', shown.error);
+  }
 
   if (options.waitForPlay) {
     // A play function runs after the story has rendered, so every wait above can pass while
@@ -533,7 +544,7 @@ export interface LayoutMeasurement {
 
 /**
  * Walk the story's render root and report where its content sits, as plain data for
- * `analyzeLayout` (docs/decisions.md, D-050).
+ * `analyzeLayout` (docs/decisions.md, D-054).
  *
  * The walk collects only what a layout finding can be about: elements with text of their
  * own, controls, media, and boxes that hide more content than they show. It reads and
@@ -1056,8 +1067,9 @@ async function stateTarget(page: Page, selector: string): Promise<Locator> {
  * `hover` moves the pointer onto the target; `focus` focuses it after pressing and releasing
  * Shift, because `:focus-visible` follows the browser's focus modality and an element focused
  * from a script shows that styling only once a key has gone down — Shift being the one no
- * story listens for; `active` presses the target's centre and leaves the button down, since
- * releasing it is what ends `:active` — the release is `releaseState`'s, after the assertion.
+ * story listens for; `active` scrolls the target into view, presses its centre and leaves
+ * the button down, since releasing it is what ends `:active` — the release is
+ * `releaseState`'s, after the assertion.
  */
 export async function applyState(page: Page, state: InteractionState): Promise<void> {
   const target = await stateTarget(page, state.selector);
@@ -1067,6 +1079,11 @@ export async function applyState(page: Page, state: InteractionState): Promise<v
     await page.keyboard.press('Shift');
     await target.focus();
   } else {
+    if (!(await target.boundingBox())) {
+      throw new StoryRenderError('State target not found', state.selector);
+    }
+    // `hover` and `focus` scroll to their target; the raw mouse only reaches what is on screen.
+    await target.scrollIntoViewIfNeeded();
     const box = await target.boundingBox();
     if (!box) throw new StoryRenderError('State target not found', state.selector);
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -1162,22 +1179,88 @@ export async function isolate(page: Page): Promise<void> {
   await page.context().clearCookies();
 }
 
+/**
+ * Where an opened story's time went, in whole milliseconds: `load` until the document was
+ * parsed — clearing the previous story included — and `settle` for the waits after it.
+ */
+export interface OpenTiming {
+  load: number;
+  settle: number;
+}
+
+/** How long a resized window is given to report its new size before the waits start anyway. */
+export const RESIZE_TIMEOUT_MS = 2000;
+
 /** Navigate to a story and leave the page ready to be photographed. */
 export async function openStory(
   page: Page,
   url: string,
   options: StabilizeOptions,
-): Promise<void> {
+): Promise<OpenTiming> {
+  const started = performance.now();
   await isolate(page);
   await preparePage(page, options);
   if (options.waitForPlay) await probePlay(page);
   const requests = options.waitForNetworkIdle ? await trackRequests(page) : undefined;
   try {
     await page.goto(url, { waitUntil: 'domcontentloaded' });
+    const loaded = performance.now();
     // Re-apply, because the pre-navigation style tag does not survive the document swap.
     await preparePage(page, options);
     await stabilize(page, options, requests);
+    return {
+      load: Math.round(loaded - started),
+      settle: Math.round(performance.now() - loaded),
+    };
   } finally {
     requests?.dispose();
   }
+}
+
+/**
+ * Lay an opened story out at another size and leave it ready to be photographed. The page
+ * keeps its document, so nothing is loaded and `load` is zero; the resize is counted with
+ * the waits (docs/decisions.md, D-053).
+ *
+ * Requests and timers are watched from before the resize, and the waits begin only once the
+ * window has the new size and a frame has passed: a resize event and a media query's change
+ * are dispatched ahead of a frame's animation callbacks, so by then every listener the page
+ * has for them has run, and what they started — a fetch, a debounced measurement — is
+ * waited for as a load's would be.
+ */
+export async function resizeStory(
+  page: Page,
+  size: { width: number; height: number },
+  options: StabilizeOptions,
+): Promise<OpenTiming> {
+  const started = performance.now();
+  const requests = options.waitForNetworkIdle ? await trackRequests(page) : undefined;
+  try {
+    await page.setViewportSize(size);
+    // A window that never reports the size is photographed as it is; the picture then
+    // decides, as it does for every shared load.
+    await page
+      .waitForFunction((width: number) => window.innerWidth === width, size.width, {
+        timeout: Math.min(options.settleTimeout, RESIZE_TIMEOUT_MS),
+      })
+      .catch(() => undefined);
+    await nextPaint(page);
+    await stabilize(page, options, requests);
+    return { load: 0, settle: Math.round(performance.now() - started) };
+  } finally {
+    requests?.dispose();
+  }
+}
+
+/**
+ * The screenshot options a comparison would take, without the comparison's own limits — the
+ * one place both shutters read from, so a byte-for-byte check photographs exactly what the
+ * comparator would have.
+ */
+export function shutterOptions<T extends Record<string, unknown>>(
+  options: T,
+): Omit<T, 'threshold' | 'maxDiffPixelRatio' | 'maxDiffPixels'> {
+  const { threshold: _threshold, maxDiffPixelRatio: _ratio, maxDiffPixels: _pixels, ...shutter } =
+    options;
+  return shutter;
 }

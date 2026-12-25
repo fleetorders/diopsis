@@ -7,7 +7,8 @@ import { encodePng } from './png-encode.ts';
  * A run delegates its comparison to the test runner's comparator; the diff command holds
  * two PNGs as bytes and compares them here. The result's diff image speaks the fixed
  * vocabulary the report and the region finder already read: pure red where a pixel
- * genuinely differs, the baseline greyed out everywhere else.
+ * genuinely differs, the baseline greyed out everywhere else. A run asks one thing of this
+ * file itself: whether a picture taken from a shared load has any pixel over the threshold.
  */
 
 export interface CompareResult {
@@ -25,7 +26,7 @@ export interface CompareResult {
 // threshold into that distance's cut-off.
 const Y_R = 0.29889531;
 const Y_G = 0.58662247;
-const Y_B = 0.11448685;
+const Y_B = 0.11448223;
 const I_R = 0.59597799;
 const I_G = -0.27417610;
 const I_B = -0.32180189;
@@ -33,11 +34,34 @@ const Q_R = 0.21147017;
 const Q_G = -0.52261711;
 const Q_B = 0.31114694;
 
+interface Rgb {
+  r: number;
+  g: number;
+  b: number;
+}
+
+function luma(colour: Rgb): number {
+  return Y_R * colour.r + Y_G * colour.g + Y_B * colour.b;
+}
+
+/** How far apart two colours look: the distance a threshold is held against. */
+function distance(from: Rgb, to: Rgb): number {
+  const dY = luma(from) - luma(to);
+  const dI = I_R * from.r + I_G * from.g + I_B * from.b - (I_R * to.r + I_G * to.g + I_B * to.b);
+  const dQ = Q_R * from.r + Q_G * from.g + Q_B * from.b - (Q_R * to.r + Q_G * to.g + Q_B * to.b);
+  return 0.5053 * dY * dY + 0.299 * dI * dI + 0.1957 * dQ * dQ;
+}
+
+/** The distance a 0–1 threshold allows one pixel. */
+function limitOf(threshold: number): number {
+  return 35215 * threshold * threshold;
+}
+
 /**
  * One pixel as it looks on the page: each channel blended toward white by its alpha, so a
  * transparent pixel compares as the white behind it rather than as whatever RGB it carries.
  */
-function onWhite(rgba: Uint8Array, at: number): { r: number; g: number; b: number } {
+function onWhite(rgba: Uint8Array, at: number): Rgb {
   const alpha = (rgba[at + 3] ?? 0) / 255;
   const white = 1 - alpha;
   return {
@@ -55,7 +79,7 @@ export function comparePng(a: Uint8Array, b: Uint8Array, threshold = 0.1): Compa
   // a quietly truncated comparison.
   const width = Math.max(base.width, head.width);
   const height = Math.max(base.height, head.height);
-  const limit = 35215 * threshold * threshold;
+  const limit = limitOf(threshold);
   const rgba = new Uint8Array(width * height * 4);
   let diffPixels = 0;
 
@@ -69,18 +93,10 @@ export function comparePng(a: Uint8Array, b: Uint8Array, threshold = 0.1): Compa
       if (inBase && inHead) {
         const from = onWhite(base.rgba, (y * base.width + x) * 4);
         const to = onWhite(head.rgba, (y * head.width + x) * 4);
-        const y1 = Y_R * from.r + Y_G * from.g + Y_B * from.b;
-        const i1 = I_R * from.r + I_G * from.g + I_B * from.b;
-        const q1 = Q_R * from.r + Q_G * from.g + Q_B * from.b;
-        const y2 = Y_R * to.r + Y_G * to.g + Y_B * to.b;
-        const i2 = I_R * to.r + I_G * to.g + I_B * to.b;
-        const q2 = Q_R * to.r + Q_G * to.g + Q_B * to.b;
-        const dY = y1 - y2;
-        const dI = i1 - i2;
-        const dQ = q1 - q2;
-        differs = 0.5053 * dY * dY + 0.299 * dI * dI + 0.1957 * dQ * dQ > limit;
+        differs = distance(from, to) > limit;
         // The unchanged backdrop is the baseline's own luma washed out toward white — the
         // grey the region finder's red stands out against.
+        const y1 = luma(from);
         grey = y1 + (255 - y1) * 0.9;
       }
       if (differs) {
@@ -100,4 +116,37 @@ export function comparePng(a: Uint8Array, b: Uint8Array, threshold = 0.1): Compa
   }
 
   return { width, height, diffPixels, diff: encodePng(width, height, rgba) };
+}
+
+/**
+ * Whether two PNG byte streams show one picture to the per-pixel threshold: the same size,
+ * and no pixel further from its counterpart than the threshold allows. Nothing else is
+ * forgiven: no number of differing pixels, and no pixel for being anti-aliased. A file that
+ * cannot be decoded counts as a difference: it is not provably the same picture.
+ */
+export function sameWithin(one: Uint8Array, two: Uint8Array, threshold: number): boolean {
+  let base;
+  let head;
+  try {
+    base = decodePng(one);
+    head = decodePng(two);
+  } catch {
+    return false;
+  }
+  if (base.width !== head.width || base.height !== head.height) return false;
+  if (base.rgba.length !== head.rgba.length) return false;
+  const limit = limitOf(threshold);
+  for (let at = 0; at < base.rgba.length; at += 4) {
+    // Nearly every pixel is its counterpart's bytes; only the rest are measured.
+    if (
+      base.rgba[at] === head.rgba[at] &&
+      base.rgba[at + 1] === head.rgba[at + 1] &&
+      base.rgba[at + 2] === head.rgba[at + 2] &&
+      base.rgba[at + 3] === head.rgba[at + 3]
+    ) {
+      continue;
+    }
+    if (distance(onWhite(base.rgba, at), onWhite(head.rgba, at)) > limit) return false;
+  }
+  return true;
 }

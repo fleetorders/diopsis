@@ -35,6 +35,7 @@ dashboard, or an agent wiring Diopsis into something else reads this, not the te
       "diffPixels": 2684,
       "diffRatio": 0.03,
       "error": "Error: expect(page).toHaveScreenshot(expected) failed\n\n  2684 pixels ...",
+      "timing": { "load": 212, "settle": 164, "shot": 41, "compare": 388, "retake": 640 },
       "artifacts": {
         "actual": "test-results/diopsis-card--default-320-chromium/card--default/320w-darwin-arm64-actual.png",
         "diff": "test-results/diopsis-card--default-320-chromium/card--default/320w-darwin-arm64-diff.png",
@@ -48,6 +49,7 @@ dashboard, or an agent wiring Diopsis into something else reads this, not the te
       "width": 320,
       "status": "unchanged",
       "snapshotPath": "nondeterminism--animation/320w-darwin-arm64.png",
+      "timing": { "load": 98, "settle": 151, "shot": 37, "compare": 0 },
       "artifacts": {
         "expected": "../__screenshots__/nondeterminism--animation/320w-darwin-arm64.png"
       }
@@ -62,6 +64,7 @@ dashboard, or an agent wiring Diopsis into something else reads this, not the te
 | `createdAt` | ISO-8601 string | When the run started |
 | `platform` / `arch` | string | The `process.platform` and `process.arch` that produced the run — the same pair in every `snapshotPath` |
 | `mode` | `"run"` \| `"update"` | Whether baselines were verified or regenerated |
+| `unreadable` | `true` | Present only when some results could not be read: those captures are missing from this file, and the run failed |
 | `snapshotDir` | string | The configured baseline directory, as written |
 | `totals` | object | Counts per status, plus `captures` and the distinct `stories` behind them; a run with the layout audit on adds `layoutFindings` |
 | `changedStories` | string[] | Story ids with at least one capture needing review, sorted. Usually all a bot needs |
@@ -70,6 +73,8 @@ dashboard, or an agent wiring Diopsis into something else reads this, not the te
 | `affected` | object | Change-aware runs only: what the affected set was decided against, `{ base, mergeBase, changedFiles, full? }`; `full` names the reason the run had to shoot the whole matrix |
 
 Per capture: `status` is one of `unchanged`, `changed`, `new`, `render-failed`, `failed`.
+In an update, `new` and `changed` say what was done to the baseline: written for the first time,
+or rewritten with different pixels. They need no review, so `changedStories` leaves them out.
 `diffPixels` and `diffRatio` appear only when the comparator reported them. A changed capture
 also carries `regions` — up to 20 boxes `{ x, y, width, height, pixels }` in image pixels,
 largest first, with `regionsDropped` counting any beyond that — and `size`, the dimensions of
@@ -82,6 +87,17 @@ measured. `findings` is capped for reading while `total` and `counts` cover ever
 detected, and `candidateCap` or `walkTruncated` mark an audit that judged only part of the
 page; `shot` is that audit's evidence screenshot, taken only of a capture with findings,
 masked like any other capture, and never adoptable as a baseline.
+
+`timing` says where a photographed capture's time went, in whole milliseconds: `load` from
+clearing the previous story to the parsed document, `settle` for the waits after it, `shot`
+for the interaction state, clip and screenshot, and `compare` for the pixel comparison, which is
+`0` when the screenshot's bytes equalled the baseline's. A capture photographed from the load
+of a narrower width (`shareLoads`) loaded nothing: its `load` is `0`, and `settle` covers the
+resize and the waits after it. `discarded` is the time spent on such a shared load when it
+did not show the baseline, before the fresh load the other phases then describe. `retake` is
+the time spent on fresh loads of a capture that differed, and `audit` the accessibility audit.
+Those three appear only when they happened. A capture that failed before it was photographed
+has no `timing`.
 
 Two things are deliberate. `captures` lists every capture the run shot rather than only the changed
 ones, so a consumer can diff one run's coverage against another's; for a change-aware run that

@@ -52,7 +52,7 @@ export interface CompareOptions {
 export interface LayoutOptions {
   /**
    * `'off'` never measures; `'report'` records findings and never touches the exit code;
-   * `'fail'` fails a capture with findings like a change (docs/decisions.md, D-050).
+   * `'fail'` fails a capture with findings like a change (docs/decisions.md, D-054).
    */
   mode: LayoutMode;
   /**
@@ -115,14 +115,22 @@ export interface DiopsisConfig {
   accessibility: AccessibilityMode;
   /**
    * Measures where text, controls and images sit at each width and reports overlaps,
-   * cut-off text and sideways scrolling beside the pixels (docs/decisions.md, D-050).
+   * cut-off text and sideways scrolling beside the pixels (docs/decisions.md, D-054).
    */
   layout: LayoutOptions;
+  /**
+   * Whether the widths of one story share a page load: the story loads once and the page is
+   * resized for each wider capture. A capture taken that way stands only when no pixel of it
+   * is over `compare.threshold`; anything else is loaded fresh and judged as it always was
+   * (docs/decisions.md, D-053). `false` loads every capture fresh.
+   */
+  shareLoads: boolean;
   /** Per-capture timeout in ms. */
   timeout: number;
   /**
-   * Parallel workers. Left to Playwright's default when unset; Playwright also accepts a
-   * percentage of the machine's CPUs, written like "50%".
+   * Parallel workers: a count, or a percentage like "50%" of the CPUs this process may use.
+   * Unset, a run starts one per available CPU within the memory it may use
+   * (docs/decisions.md, D-052).
    */
   workers?: number | string;
   /** Where the report and summary are written. */
@@ -164,6 +172,7 @@ export const defaultConfig: DiopsisConfig = {
   affected: 'all',
   accessibility: 'off',
   layout: { mode: 'off', widths: [] },
+  shareLoads: true,
   timeout: 30_000,
   outputDir: '.diopsis',
 };
@@ -388,6 +397,9 @@ export function validateConfig(config: DiopsisConfig): string[] {
     problems.push(
       `workers must be a positive integer or a percentage like "50%" (got ${show(config.workers)})`,
     );
+  }
+  if (typeof config.shareLoads !== 'boolean') {
+    problems.push(`shareLoads must be true or false (got ${show(config.shareLoads)})`);
   }
   if (typeof config.fullPage !== 'boolean') {
     problems.push(`fullPage must be true or false (got ${show(config.fullPage)})`);

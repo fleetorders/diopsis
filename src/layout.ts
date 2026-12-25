@@ -1,6 +1,6 @@
 /**
  * The layout audit's analysis: what the page-side walk measured, turned into findings a
- * review reads (docs/decisions.md, D-050).
+ * review reads (docs/decisions.md, D-054).
  *
  * The split is deliberate: everything that decides a finding — thresholds, pair rules, the
  * intended marking — lives here, as pure functions over plain data, so it is unit-testable
@@ -12,7 +12,7 @@
 /**
  * What Diopsis does with the layout audit's findings. `'off'` never measures; `'report'`
  * records findings and never touches the exit code; `'fail'` makes a finding fail the
- * capture like a change (docs/decisions.md, D-050).
+ * capture like a change (docs/decisions.md, D-054).
  */
 export type LayoutMode = 'off' | 'report' | 'fail';
 

@@ -61,6 +61,57 @@
   materialised path's bytes against the tip it audits and refuses to write through a
   symlinked path component, under whatever spelling the filesystem folds.
 
+## 0.4.0
+
+### Minor Changes
+
+- ae90bb4: Runs cost less CPU, which matters most on small machines and CI runners. The browser keeps the
+  Storybook build for the whole run instead of fetching it for every capture, and a screenshot
+  whose bytes equal its baseline's is unchanged without the pixel comparison. A changed capture
+  is retaken in the same browser instead of restarting it; the run still fails on it. Because
+  the Diopsis reporter now decides that failure, `run` refuses a Playwright `--reporter` passed
+  after `--`, which would replace it. Diopsis now needs `@playwright/test` 1.52 or later, the first
+  version that hands a reporter each result's own annotations; `run` refuses an older one.
+  
+  The default worker count is now one per CPU the run may use, within its memory, read from
+  container limits rather than the host's CPU count; the run header and `doctor` say how many
+  and why. A `workers` percentage is taken of those CPUs too.
+  
+  `summary.json` gives every photographed capture a `timing` field: where its time went, phase
+  by phase.
+- 5cfb0c0: The widths of a story now share one page load. The story loads at its narrowest width and the
+  page is resized for each wider capture. On Storybooks of public component libraries, verifying
+  an unchanged build at two or three widths took about a quarter less CPU: more where stories
+  render quickly, less where they spend their time waiting. A capture taken from a shared load
+  counts only when no pixel of it differs from its baseline by more than `compare.threshold`: the
+  allowance for a number of differing pixels never applies to it, and anything else is loaded
+  fresh and compared as before. One kind of change can pass unseen: one that shows only when a
+  story loads at the wider width and that a resize does not bring out. `shareLoads: false` loads
+  every capture fresh, for where that matters. In `summary.json`, a capture taken from a shared
+  load has `timing.load` `0`, and `timing.discarded` is the time of a shared load that was not
+  used.
+
+### Patch Changes
+
+- 901bf59: A `diopsis:active` capture now presses an element outside the visible part of the page; it used to
+  photograph it unpressed. Baselines of such captures show as changed once and need accepting.
+- cf5a995: A story that throws while Diopsis is already waiting for it is reported with its own error.
+  It used to hold the capture until `stabilize.settleTimeout` and report that timeout instead.
+- 94685a3: Bumped the dev-only `launch-editor` transitive dependency to 2.14.2 to clear
+  its high audit advisories (GHSA-587h-7wmj-h5pm, GHSA-698v-4r3x-3vcv,
+  GHSA-r825-w8mm-5pxw). The package is pulled only through `@changesets/cli`,
+  so published installs are unaffected; this keeps development installs clean.
+- 7bd59c4: Bumped the dev-only `shell-quote` transitive dependency to 1.12.0 to clear a
+  critical audit advisory (GHSA-pqg4-j6r4-53mv). The package has no runtime
+  dependencies, so the advisory never reached published installs; this keeps
+  development installs clean.
+- 501399e: `diopsis update` says what it wrote. It used to count every baseline as unchanged; now new
+  baselines and rewritten ones are counted apart, and each rewritten one is listed.
+  
+  `summary.json` carries `unreadable: true` when some results could not be read, instead of
+  looking like a smaller run. An update whose results lack the record of what was written now
+  fails rather than counting those captures as unchanged.
+
 ## 0.3.1
 
 ### Patch Changes

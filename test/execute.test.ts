@@ -5,7 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 
-import { runPlaywright } from '../src/runner/execute.ts';
+import { runCommand } from '../src/commands/run.ts';
+import { installedPlaywright, MIN_PLAYWRIGHT, olderThan, runPlaywright } from '../src/runner/execute.ts';
 
 /** This repo's root, whose `node_modules` holds the peer `@playwright/test`. */
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -73,6 +74,55 @@ describe('runPlaywright exit code', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
       await rm(work, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the Playwright floor', () => {
+  it('compares versions by major, minor and patch', () => {
+    assert.equal(olderThan('1.51.1', MIN_PLAYWRIGHT), true);
+    assert.equal(olderThan('1.50.0', MIN_PLAYWRIGHT), true);
+    assert.equal(olderThan('1.52.0', MIN_PLAYWRIGHT), false);
+    assert.equal(olderThan('1.62.1', MIN_PLAYWRIGHT), false);
+    assert.equal(olderThan('2.0.0-alpha', MIN_PLAYWRIGHT), false);
+  });
+
+  it('counts a pre-release of the floor as older than it, and of a later release as newer', () => {
+    // `1.52.0-beta` leads up to `1.52.0`, so it predates the first version a run accepts.
+    assert.equal(olderThan('1.52.0-beta', MIN_PLAYWRIGHT), true);
+    assert.equal(olderThan('1.52.0-next.1', MIN_PLAYWRIGHT), true);
+    assert.equal(olderThan('1.52.1-beta.1', MIN_PLAYWRIGHT), false);
+    assert.equal(olderThan('1.53.0-next.0', MIN_PLAYWRIGHT), false);
+    // Build metadata marks no pre-release: it is that same release, built again.
+    assert.equal(olderThan('1.52.0+build.1', MIN_PLAYWRIGHT), false);
+  });
+
+  it('refuses a run on a Playwright too old to hand the reporter its annotations', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'diopsis-old-pw-'));
+    try {
+      const pkg = path.join(root, 'node_modules', '@playwright', 'test');
+      await mkdir(pkg, { recursive: true });
+      await writeFile(path.join(pkg, 'package.json'), JSON.stringify({ name: '@playwright/test', version: '1.51.1' }));
+      assert.equal(installedPlaywright(root), '1.51.1');
+      const stderr = process.stderr.write;
+      let err = '';
+      process.stderr.write = ((chunk: unknown) => {
+        err += String(chunk);
+        return true;
+      }) as typeof stderr;
+      let code: number;
+      try {
+        code = await runCommand({ root });
+      } finally {
+        process.stderr.write = stderr;
+      }
+      assert.equal(code, 1);
+      assert.match(err, /@playwright\/test 1\.51\.1 is older than 1\.52\.0/);
+      // The command is offered for the package manager, not as npm's alone: run as written in
+      // a pnpm or yarn project, it would lay a second lockfile beside the first.
+      assert.match(err, /Upgrade it with your package manager/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 });

@@ -167,6 +167,27 @@ function channelsFor(colourType: number, bitDepth: number): number {
   return channels;
 }
 
+/**
+ * Whether two PNG byte streams decode to the same RGBA. A file that cannot be decoded at all
+ * counts as a difference: it is not provably the same image.
+ */
+export function samePixels(one: Uint8Array, two: Uint8Array): boolean {
+  let before;
+  let after;
+  try {
+    before = decodePng(one);
+    after = decodePng(two);
+  } catch {
+    return false;
+  }
+  if (before.width !== after.width || before.height !== after.height) return false;
+  if (before.rgba.length !== after.rgba.length) return false;
+  for (let at = 0; at < before.rgba.length; at++) {
+    if (before.rgba[at] !== after.rgba[at]) return false;
+  }
+  return true;
+}
+
 export function decodePng(bytes: Uint8Array): DecodedPng {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const { header, next: afterIhdr } = readIhdr(view, bytes);

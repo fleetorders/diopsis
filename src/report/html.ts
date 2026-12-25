@@ -2,7 +2,12 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { needsReview, type CaptureResult, type RunSummary } from './summary.ts';
+import {
+  needsReview,
+  REVIEWABLE_STATUSES,
+  type CaptureResult,
+  type RunSummary,
+} from './summary.ts';
 
 /** Total embedded-image budget. Past this the report links to files instead of inlining. */
 const EMBED_BUDGET_BYTES = 40 * 1024 * 1024;
@@ -29,14 +34,14 @@ interface EmbeddedCapture extends CaptureResult {
  * that when the budget runs out, the captures a reviewer reaches first are the
  * self-contained ones.
  */
-function reviewOrder(captures: CaptureResult[]): CaptureResult[] {
+function reviewOrder(captures: CaptureResult[], mode: RunSummary['mode']): CaptureResult[] {
   const byStory = new Map<string, CaptureResult[]>();
   for (const capture of captures) {
     const list = byStory.get(capture.storyId);
     if (list) list.push(capture);
     else byStory.set(capture.storyId, [capture]);
   }
-  const reviewRank = (cs: CaptureResult[]) => (cs.some((c) => needsReview(c.status)) ? 0 : 1);
+  const reviewRank = (cs: CaptureResult[]) => (cs.some((c) => needsReview(c.status, mode)) ? 0 : 1);
   const worstChange = (cs: CaptureResult[]) => cs.reduce((m, c) => Math.max(m, c.diffPixels ?? 0), 0);
   return [...byStory.entries()]
     .sort((a, b) =>
@@ -72,12 +77,11 @@ async function embed(
     { images: EmbeddedCapture['images']; size?: { width: number; height: number } }
   >();
 
-  for (const capture of reviewOrder(summary.captures)) {
+  for (const capture of reviewOrder(summary.captures, summary.mode)) {
     // A capture the layout audit flagged carries its evidence shot even when its pixels
     // matched: the shot is what there is to look at, so it joins the review's images
     // without joining its statuses.
     const flagged = (capture.layout?.findings.length ?? 0) > 0;
-    if (!needsReview(capture.status) && !flagged) continue;
 
     const images: EmbeddedCapture['images'] = {};
     // The summary carries the size once the reporter has read it; the header read below is
@@ -164,7 +168,10 @@ export async function renderReport(
   budget: number = EMBED_BUDGET_BYTES,
 ): Promise<string> {
   const { captures, truncated, assets } = await embed(summary, outputDir, budget);
-  const payload = { ...summary, captures, truncated, assets };
+  // Which statuses need review travels as data, decided by the same check the commands make for
+  // this mode, so the script keeps no copy of its own to drift from the verdicts it filters.
+  const reviewable = REVIEWABLE_STATUSES.filter((status) => needsReview(status, summary.mode));
+  const payload = { ...summary, captures, truncated, assets, reviewable };
 
   return `<!doctype html>
 <html lang="en">
@@ -460,7 +467,9 @@ for (const c of data.captures) {
     if (typeof v === 'string' && v[0] === '#') c.images[k] = assets[Number(v.slice(1))];
   }
 }
-const REVIEW = new Set(['changed', 'new', 'removed', 'render-failed', 'failed']);
+/* The statuses that need review are the page's data, not this script's: the list is embedded
+   by the renderer from the one the commands use, so the filter cannot drift from a verdict. */
+const REVIEW = new Set(data.reviewable);
 const LABEL = { changed: 'Changed', new: 'New', removed: 'Removed',
   'render-failed': 'Render failed', failed: 'Failed', unchanged: 'Unchanged' };
 const order = ['changed', 'new', 'removed', 'render-failed', 'failed', 'unchanged'];
@@ -914,6 +923,13 @@ function stage(capture) {
   // The highlight overlay is the default: it answers "what changed?" without any interaction.
   const modes = modesFor(capture);
   if (!modes.length) {
+    // An update has already written the baselines it calls new or changed.
+    if (data.mode === 'update' && (capture.status === 'new' || capture.status === 'changed')) {
+      el.className = 'note';
+      el.textContent = capture.status === 'new'
+        ? 'This update wrote the first baseline.'
+        : 'This update rewrote the baseline. diopsis diff compares it with the committed one.';
+    }
     // An unchanged capture is meant to have no images; saying so on every row of a full
     // matrix reads as a fault report. Only an absence that needs explaining gets a line —
     // and a capture that failed on findings has its explanation already: the findings
@@ -1404,7 +1420,10 @@ function buildAll() {
   });
 
   for (const [storyId, captures] of stories) {
-    const worst = order.find(s => captures.some(c => c.status === s)) || 'unchanged';
+    // A status that needs review speaks for the story before one that does not: an update that
+    // wrote one width and failed another shows the failure.
+    const has = (s) => captures.some(c => c.status === s);
+    const worst = order.find(s => REVIEW.has(s) && has(s)) || order.find(has) || 'unchanged';
     const det = document.createElement('details');
     det.className = 'story';
     det.id = 'story-' + storyId;

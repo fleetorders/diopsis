@@ -41,7 +41,7 @@ export interface Capture {
   /**
    * The layout audit measures this capture: every width of a story that did not opt out,
    * never an interaction state, because a held pointer or focus is exactly when designs
-   * overlap on purpose (docs/decisions.md, D-050). Present whenever the audit is on.
+   * overlap on purpose (docs/decisions.md, D-054). Present whenever the audit is on.
    */
   layout?: true;
   /**

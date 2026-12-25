@@ -30,7 +30,7 @@ try {
   process.exit(1);
 }
 
-const { applyState, auditAccessibility, componentClip, openStory, releaseState, StoryRenderError } = await import('../src/runtime/capture.ts');
+const { applyState, auditAccessibility, componentClip, openStory, releaseState, resizeStory, StoryRenderError } = await import('../src/runtime/capture.ts');
 const { serveStatic } = await import('../src/server.ts');
 const { defaultConfig } = await import('../src/config.ts');
 const { resolveAxePath } = await import('../src/accessibility.ts');
@@ -76,6 +76,19 @@ await writeFile(path.join(work, 'late-reveal.html'), page(`
   setTimeout(() => queueMicrotask(() => setTimeout(() => {
     document.getElementById('out').textContent = 'revealed';
   }, 450)), 200);`));
+// A story that throws: the preview shows the error, at once or after the wait has begun.
+const throwing = (delay) => `<!doctype html><meta charset=utf-8>
+<div id="error-message" hidden></div><div id="storybook-root"></div>
+<script>
+  const fail = () => {
+    const error = document.getElementById('error-message');
+    error.textContent = 'boom in the story';
+    error.hidden = false;
+  };
+  ${delay ? `setTimeout(fail, ${delay})` : 'fail()'};
+</script>`;
+await writeFile(path.join(work, 'throws.html'), throwing(0));
+await writeFile(path.join(work, 'throws-late.html'), throwing(400));
 // A cancelled timer is no longer pending.
 await writeFile(path.join(work, 'cleared.html'), page(`
   const t = setTimeout(() => {}, 400); clearTimeout(t);
@@ -151,6 +164,16 @@ await writeFile(path.join(work, 'states.html'), `<!doctype html><meta charset=ut
 background:#eeeeee}button:hover{background:#ff8800}button:focus-visible{background:#0088ff}
 button:active{background:#ff00ff}</style>
 <div id="storybook-root"><button id="b">go</button></div>`);
+// The same button where the first screenful does not reach: far down the page, and inside a
+// container that scrolls on its own.
+const statesBelow = (body) => `<!doctype html><meta charset=utf-8>
+<style>body{margin:0}button{display:block;margin:60px;border:0;width:120px;height:40px;
+background:#eeeeee}button:active{background:#ff00ff}</style>
+<div id="storybook-root">${body}</div>`;
+await writeFile(path.join(work, 'states-below.html'),
+  statesBelow('<div style="height:3000px"></div><button id="b">go</button>'));
+await writeFile(path.join(work, 'states-scroller.html'),
+  statesBelow('<div style="height:200px;overflow:auto"><div style="height:900px"></div><button id="b">go</button></div>'));
 
 // The accessibility audit's two pages: one with violations a real audit must catch — an
 // image without alternate text, a button without an accessible name — and one without.
@@ -225,6 +248,21 @@ try {
   const cleared = await cost('cleared.html');
   check('a cleared timer is not waited for', cleared < 300, `+${cleared} ms`);
 
+  // The late one is the case a single look before the wait misses: it then waited for content
+  // until the deadline and reported the timeout instead of the story's own error.
+  for (const [file, when] of [['throws.html', 'at once'], ['throws-late.html', 'after the wait began']]) {
+    let thrown;
+    try {
+      await open(file, { ...defaultConfig.stabilize, settleTimeout: 5000 });
+    } catch (error) {
+      thrown = error;
+    }
+    check(`a story that throws ${when} is reported by its own error`,
+      thrown instanceof StoryRenderError &&
+        thrown.message === 'Story failed to render: boom in the story',
+      thrown ? `${thrown.name}: ${thrown.message.split('\n')[0]}` : 'resolved');
+  }
+
   const played = await open('play-completes.html');
   check('a capture waits for the story to finish playing', played.text === 'played', played.text);
 
@@ -287,6 +325,50 @@ try {
   const seen = await shared.locator('#out').textContent();
   check('a reused page starts each story with empty storage', seen === ',,,', seen);
   await context.close();
+
+  // resizeStory: a story's next width, laid out on the load already in the page
+  // (docs/decisions.md, D-053). What the resize starts is waited for as a load's work is.
+  {
+    await writeFile(path.join(work, 'resize-fetch.html'), page(`
+      addEventListener('resize', () => setTimeout(() => fetch('./data.json').then(r => r.json())
+        .then(j => { document.getElementById('out').textContent = 'resized ' + innerWidth + ' ' + j.ok; }), 300));
+      document.getElementById('out').textContent = 'loaded ' + innerWidth;`));
+    await writeFile(path.join(work, 'resize-media.html'), page(`
+      matchMedia('(min-width: 600px)').addEventListener('change', (event) => setTimeout(() => {
+        document.getElementById('out').textContent = 'wide ' + event.matches; }, 300));
+      document.getElementById('out').textContent = 'narrow';`));
+    const narrow = { width: 320, height: 900 };
+    const wide = { width: 768, height: 900 };
+    const context = await browser.newContext({ viewport: narrow });
+    const p = await context.newPage();
+    try {
+      await openStory(p, `${server.url}/resize-fetch.html`, defaultConfig.stabilize);
+      const loaded = await p.locator('#out').textContent();
+      const timing = await resizeStory(p, wide, defaultConfig.stabilize);
+      const resized = await p.locator('#out').textContent();
+      check('a fetch a resize starts behind a 300 ms timer is waited for',
+        loaded === 'loaded 320' && resized === 'resized 768 true', `${loaded} → ${resized}`);
+      check('a resize is timed as waits alone, with no load',
+        timing.load === 0 && timing.settle >= 300, JSON.stringify(timing));
+
+      await p.setViewportSize(narrow);
+      await openStory(p, `${server.url}/resize-media.html`, defaultConfig.stabilize);
+      await resizeStory(p, wide, defaultConfig.stabilize);
+      const media = await p.locator('#out').textContent();
+      check('a timer a media query change starts is waited for', media === 'wide true', media);
+
+      // Measured like a load's cost above: against the same resize without the network wait.
+      const settle = async (options) => {
+        await p.setViewportSize(narrow);
+        await openStory(p, `${server.url}/static.html`, defaultConfig.stabilize);
+        return (await resizeStory(p, wide, options)).settle;
+      };
+      const idle = (await settle(defaultConfig.stabilize)) - (await settle(bare));
+      check('a resize with nothing pending is not held for a fixed window', idle < 300, `+${idle} ms`);
+    } finally {
+      await context.close();
+    }
+  }
 
   // componentClip: the geometry a component-scoped capture photographs.
   {
@@ -353,6 +435,18 @@ try {
     const released = await colour();
     check('the cleanup releases the press and parks the pointer clear',
       released === 'rgb(238, 238, 238)', released);
+
+    // Hover and focus scroll their target into view on their own; a press has to as well.
+    for (const [where, file] of [
+      ['below the fold', 'states-below'],
+      ['inside a scrolled container', 'states-scroller'],
+    ]) {
+      await openStory(p, `${server.url}/${file}.html`, defaultConfig.stabilize);
+      await applyState(p, { name: 'active', action: 'active', selector: '#b' });
+      const reached = await colour();
+      check(`a target ${where} is pressed`, reached === 'rgb(255, 0, 255)', reached);
+      await releaseState(p);
+    }
 
     await open();
     let missing;

@@ -151,6 +151,17 @@ describe('acceptCommand', () => {
     assert.match(out, /every capture already matched its baseline/);
   });
 
+  it('has nothing to accept from an update, and does not claim its baselines matched', async () => {
+    const root = await project([capture({ artifacts: {} }), capture({ status: 'new', artifacts: {} })], []);
+    const file = path.join(root, '.diopsis', 'summary.json');
+    const summary = JSON.parse(await readFile(file, 'utf8')) as RunSummary;
+    await writeFile(file, JSON.stringify({ ...summary, mode: 'update' }));
+    const { code, out } = await runAccept(root);
+    assert.equal(code, 0);
+    assert.match(out, /an update writes its baselines itself/);
+    assert.doesNotMatch(out, /skipped|already matched/);
+  });
+
   it('accepts the union of several story ids', async () => {
     const root = await project(
       [

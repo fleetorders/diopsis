@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { comparePng } from '../src/compare.ts';
+import { comparePng, sameWithin } from '../src/compare.ts';
 import { encodePng } from '../src/png-encode.ts';
 import { decodePng } from '../src/png.ts';
 import { findRegions } from '../src/regions.ts';
@@ -105,5 +105,53 @@ describe('comparePng', () => {
     assert.equal(regions[0]?.pixels, 24);
     assert.equal(regions[0]?.x, 10);
     assert.equal(regions[0]?.y, 8);
+  });
+});
+
+/** A grey image, and the same image with one pixel set to another colour. */
+function pairWithPixel(rgb: [number, number, number]) {
+  const base = solid(6, 4, [128, 128, 128]);
+  const { rgba } = decodePng(base);
+  const touched = Uint8Array.from(rgba);
+  touched.set(rgb, 4 * 9);
+  return [base, encodePng(6, 4, touched)] as const;
+}
+
+describe('sameWithin', () => {
+  it('passes one picture, whatever bytes encode it', () => {
+    const image = solid(6, 4, [128, 128, 128]);
+    assert.equal(sameWithin(image, image, 0.2), true);
+    assert.equal(sameWithin(image, Uint8Array.from(image), 0), true);
+  });
+
+  it('passes a pixel that is off by less than the threshold, and none at a threshold of 0', () => {
+    const [base, head] = pairWithPixel([129, 128, 127]);
+    assert.equal(sameWithin(base, head, 0.2), true);
+    assert.equal(sameWithin(base, head, 0), false);
+  });
+
+  it('forgives no pixel over the threshold, however few', () => {
+    // One pixel of twenty-four: far inside any share of differing pixels a comparison allows.
+    const [base, head] = pairWithPixel([0, 0, 0]);
+    assert.equal(comparePng(base, head, 0.2).diffPixels, 1);
+    assert.equal(sameWithin(base, head, 0.2), false);
+  });
+
+  it('agrees with the comparison on where the threshold lies', () => {
+    for (const level of [130, 140, 150, 160, 170, 180, 200, 255]) {
+      const [base, head] = pairWithPixel([level, level, level]);
+      assert.equal(sameWithin(base, head, 0.2), comparePng(base, head, 0.2).diffPixels === 0, String(level));
+    }
+  });
+
+  it('never passes pictures of different sizes', () => {
+    assert.equal(sameWithin(solid(4, 2, [10, 20, 30]), solid(4, 3, [10, 20, 30]), 1), false);
+    assert.equal(sameWithin(solid(2, 2, [10, 20, 30]), solid(3, 2, [10, 20, 30]), 1), false);
+  });
+
+  it('never passes bytes that are not a picture', () => {
+    const image = solid(2, 2, [10, 20, 30]);
+    assert.equal(sameWithin(image, Uint8Array.of(1, 2, 3), 1), false);
+    assert.equal(sameWithin(Uint8Array.of(1, 2, 3), image, 1), false);
   });
 });

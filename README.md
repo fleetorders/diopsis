@@ -49,7 +49,7 @@ change, then each one with the changed region outlined, largest change first:
   <img src="https://raw.githubusercontent.com/fleetorders/diopsis/main/media/diopsis-report.png" width="920" alt="The Diopsis report: filter chips and a page-wide comparison switch above an overview of five changed captures, then a changed card with the region that moved outlined over the diff">
 </div>
 
-Needs Node 18.11+, a built static Storybook, and `@playwright/test` as a peer dependency; runs on
+Needs Node 18.11+, a built static Storybook, and `@playwright/test` 1.52+ as a peer dependency; runs on
 macOS, Windows and Linux, but baselines CI will agree with are generated in Linux via Docker.
 Chromium only — no cross-browser matrix and no interaction testing. An optional accessibility
 audit reports axe-core findings beside the pixels when you install `axe-core`, and an optional

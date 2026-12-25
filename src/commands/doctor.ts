@@ -14,6 +14,7 @@ import { findConfigFile, formatBytes, loadConfig, parseSize, supportsTypeStrippi
 import { gitIgnoreRule, gitIgnores, isGitRepo } from '../git.ts';
 import { loosenedStoryIds, platformToken, resolveMatrix } from '../matrix.ts';
 import { readStoryIndex } from '../story-index.ts';
+import { chooseWorkers, machineLimits } from '../workers.ts';
 
 export type Level = 'ok' | 'warn' | 'fail';
 
@@ -214,6 +215,26 @@ export async function runChecks(options: DoctorOptions): Promise<Check[]> {
       });
     }
   }
+
+  // The worker count a run would start, read from what this process may use rather than the
+  // host's CPU count (docs/decisions.md, D-052). A configured count past the CPUs is legal but
+  // only queues captures behind each other, each paying more CPU, so it is named.
+  const limits = machineLimits();
+  const workerChoice = chooseWorkers(config.workers, limits);
+  checks.push(
+    workerChoice.workers > limits.cpus
+      ? {
+          level: 'warn',
+          title: `${workerChoice.workers} workers on ${limits.cpus} ${limits.cpus === 1 ? 'CPU' : 'CPUs'}`,
+          detail:
+            'Workers past the CPUs this process may use wait for each other, and every capture ' +
+            'costs more CPU. Remove workers from the config to size them from the machine.',
+        }
+      : {
+          level: 'ok',
+          title: `Runs ${workerChoice.workers} ${workerChoice.workers === 1 ? 'worker' : 'workers'}: ${workerChoice.reason}`,
+        },
+  );
 
   // Storybook build and the capture count.
   let captureCount = 0;

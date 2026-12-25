@@ -32,8 +32,9 @@ Every config key, and the settings a story sets for itself with a `diopsis:` tag
 | `compare.threshold` | `0.2` | Per-pixel colour tolerance, 0–1 |
 | `compare.maxDiffPixelRatio` | `0.001` | Share of differing pixels tolerated |
 | `compare.maxDiffPixels` | unset | Number of differing pixels tolerated; with the ratio, the stricter applies |
+| `shareLoads` | `true` | A story loads once, at its narrowest width, and the page is resized for each wider one. A capture taken that way counts only when no pixel of it differs from its baseline by more than `compare.threshold`; anything else is loaded fresh and compared as usual. `false` loads every capture fresh, which also catches a change that shows only when a story loads at a wider width |
 | `timeout` | `30000` | Per-capture timeout, ms |
-| `workers` | Playwright's default | Parallel workers |
+| `workers` | One per CPU the run may use, within its memory | Parallel workers: a count, or a percentage like `"50%"` of the CPUs the run may use. A container's CPU and memory limits count, not the host's |
 | `outputDir` | `.diopsis` | Where the report and summary are written |
 
 
@@ -92,7 +93,8 @@ export const Primary = {
 ```
 
 Each state is its own capture and baseline, at every width and mode. Focus arrives the way a
-keyboard user's does, so `:focus-visible` styles show.
+keyboard user's does, so `:focus-visible` styles show. An element outside the visible part of the
+page is scrolled into view first.
 
 ### Per-story tolerance
 

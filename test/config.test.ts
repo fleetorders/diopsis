@@ -90,6 +90,11 @@ describe('resolveConfig', () => {
     assert.equal(resolveConfig().compress, 'off');
     assert.equal(resolveConfig({ compress: 'auto' }).compress, 'auto');
   });
+
+  it('shares a story\'s load between its widths unless switched off', () => {
+    assert.equal(resolveConfig().shareLoads, true);
+    assert.equal(resolveConfig({ shareLoads: false }).shareLoads, false);
+  });
 });
 
 describe('supportsTypeStripping', () => {
@@ -163,6 +168,7 @@ describe('validateConfig', () => {
     timeout?: unknown;
     workers?: unknown;
     fullPage?: unknown;
+    shareLoads?: unknown;
     mask?: unknown;
     affected?: unknown;
     accessibility?: unknown;
@@ -292,6 +298,7 @@ describe('validateConfig', () => {
     const problems = validateConfig(
       configWith({
         fullPage: 'yes',
+        shareLoads: 'widths',
         mask: '[data-x]',
         affected: 'everything',
         accessibility: 'enforce',
@@ -299,6 +306,7 @@ describe('validateConfig', () => {
       }),
     );
     assert.ok(problems.some((p) => /fullPage must be true or false/.test(p)));
+    assert.ok(problems.some((p) => /shareLoads must be true or false \(got "widths"\)/.test(p)));
     assert.ok(problems.some((p) => /mask must be an array of selector strings/.test(p)));
     assert.ok(problems.some((p) => /affected must be "all" or "auto"/.test(p)));
     assert.ok(problems.some((p) => /accessibility must be "off", "report" or "fail"/.test(p)));
