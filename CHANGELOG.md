@@ -60,6 +60,9 @@
   out and a warning, instead of being refused whole. The pushed-commit audit verifies every
   materialised path's bytes against the tip it audits and refuses to write through a
   symlinked path component, under whatever spelling the filesystem folds.
+- A capture that fails in an update without writing its baseline — a story with no baseline
+  that times out, say — is recorded as failed instead of new, so a merged run fails the way the
+  update itself did instead of passing it.
 
 ## 0.4.0
 

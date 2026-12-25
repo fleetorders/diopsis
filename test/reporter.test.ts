@@ -1322,6 +1322,28 @@ describe('DiopsisReporter recorded differences', () => {
     assert.equal(status, undefined);
   });
 
+  it('records an update capture that failed before it wrote as failed, not as new', async () => {
+    // A story with no baseline timed out: nothing was written. Read as new, it waited on no
+    // reviewer, and a merged run passed where the update itself failed.
+    const { reporter, outputDir } = await setup(stories, 0, { mode: 'update' });
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        result({
+          status: 'failed',
+          errors: [{ message: 'Timed out waiting for the story to render' }],
+          annotations: [{ type: 'diopsis-baseline', description: 'missing' }],
+        }),
+      );
+      await reporter.onEnd({ status: 'failed' } as FullResult);
+    });
+    const summary = await summaryAt(outputDir);
+    assert.equal(summary.captures[0]?.status, 'failed');
+    assert.equal(summary.totals.new, 0);
+    assert.equal(summary.totals.failed, 1);
+    assert.deepEqual(summary.changedStories, ['a--one']);
+  });
+
   it('fails an update whose record of what it wrote is missing or garbled, and says so in the summary', async () => {
     const { reporter, outputDir } = await setup(stories, 0, { mode: 'update' });
     let status: unknown;

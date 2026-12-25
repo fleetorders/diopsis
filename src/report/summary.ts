@@ -268,6 +268,8 @@ export interface ClassifyInput {
   baseline?: 'present' | 'missing';
   /** What an update did to the baseline, recorded by the generated spec; absent in a run. */
   written?: 'new' | 'changed' | 'unchanged';
+  /** The run was an update, which passes a capture whatever it writes. */
+  update?: boolean;
 }
 
 /** Turn a Playwright result into the state a reviewer actually cares about. */
@@ -284,6 +286,12 @@ export function classify(input: ClassifyInput): {
 
   // A story that would not render produced no screenshot either; it is not "new".
   if (input.errorText.includes('StoryRenderError')) return { status: 'render-failed' };
+
+  // An update that did not pass and recorded no write wrote nothing: there is no new or
+  // rewritten picture to report, so the capture is a failure like any other, whatever the
+  // baseline state or the error says. Without this it read as new, and a merged run passed
+  // where the update itself failed.
+  if (input.update && input.written === undefined) return { status: 'failed' };
 
   // Baseline existence is recorded by the spec itself, so classification does not ride on
   // Playwright's wording — which differs between snapshot modes ("writing actual" or not).

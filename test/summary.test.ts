@@ -58,6 +58,32 @@ describe('classify in an update', () => {
     assert.equal(classify({ passed: true, errorText: '', written: 'unchanged' }).status, 'unchanged');
     assert.equal(classify({ passed: true, errorText: '' }).status, 'unchanged');
   });
+
+  it('calls a capture the update failed and did not write a failure, never new or changed', () => {
+    // No baseline existed and the story timed out: nothing was written, so there is no new
+    // picture to report, and a merged run has to fail the way the update itself did.
+    const failed = {
+      passed: false,
+      errorText: 'Timed out waiting for the story to render',
+      baseline: 'missing' as const,
+      update: true,
+    };
+    assert.equal(classify(failed).status, 'failed');
+    assert.equal(needsReview(classify(failed).status, 'update'), true);
+    assert.equal(classify({ ...failed, errorText: CHANGED }).status, 'failed');
+  });
+
+  it('still reports a capture an audit failed after the update wrote it', () => {
+    // The write happened before the audit ran, so its record is present and the finding is
+    // what the reviewer looks at.
+    const verdict = classify({
+      passed: false,
+      errorText: 'Error: New accessibility findings: 2 in card--default (image-alt, button-name)',
+      written: 'new',
+      update: true,
+    });
+    assert.equal(verdict.status, 'changed');
+  });
 });
 
 describe('needsReview', () => {

@@ -539,6 +539,7 @@ export default class DiopsisReporter implements Reporter {
           timedOut: result.status === 'timedOut',
           baseline,
           written: writtenOf(result),
+          update: this.options.mode === 'update',
         });
     // The load that differed first, when this result's own loads disagreed and the capture
     // matched in the end.
