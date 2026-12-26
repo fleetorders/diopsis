@@ -8,7 +8,11 @@ import { deflateSync } from 'node:zlib';
 
 import { resolveConfig, type UserConfig } from '../src/config.ts';
 import { resolveMatrix } from '../src/matrix.ts';
-import DiopsisReporter, { errorTextOf, type DiopsisReporterOptions } from '../src/reporter.ts';
+import DiopsisReporter, {
+  artifactsOf,
+  errorTextOf,
+  type DiopsisReporterOptions,
+} from '../src/reporter.ts';
 import { NOT_RUN, type RunSummary } from '../src/report/summary.ts';
 import { planCaptures } from '../src/runner/generate.ts';
 import type { StoryEntry } from '../src/story-index.ts';
@@ -1206,6 +1210,74 @@ describe('the reporter and the layout audit', () => {
     const summary = await summaryAt(outputDir);
     assert.equal(summary.captures.find((c) => c.storyId === 'a--one')?.layout, undefined);
     assert.equal('layoutFindings' in summary.totals, false);
+  });
+
+  it('keeps the evidence shot of a width whose comparison matched', async () => {
+    // 'report' mode passes every capture it measures, so a layout finding there rides a
+    // capture classified unchanged — and the evidence screenshot is the one artifact a
+    // finding has to show. It is not one of the comparison's images, which belong to a load
+    // that differed: the audit photographs the page as the load that matched left it.
+    const { reporter, outputDir } = await setup();
+    const shot = path.join(outputDir, 'test-results', 'a--one-320', 'layout-shot.png');
+    const earlier = path.join(outputDir, 'test-results', 'a--one-320', 'a--one-320-1-actual.png');
+    for (const file of [shot, earlier]) {
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, 'image');
+    }
+    const attachments = [shot, earlier].map((file) => ({
+      name: file === shot ? 'diopsis-layout-shot' : 'a--one-320-1-actual',
+      path: file,
+      contentType: 'image/png',
+    }));
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @320'),
+        result({
+          annotations: [
+            { type: 'diopsis-baseline', description: 'present' },
+            { type: 'diopsis-layout', description: JSON.stringify({ findings: [overlap], total: 1 }) },
+          ],
+          attachments,
+        }),
+      );
+      await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+    const summary = await summaryAt(outputDir);
+    const capture = summary.captures.find((c) => c.storyId === 'a--one');
+    assert.equal(capture?.status, 'unchanged');
+    assert.equal(capture?.artifacts.shot, artifactsOf(attachments, outputDir).shot);
+    // The comparison's own image is still dropped: a matched capture shows its baseline.
+    assert.equal(capture?.artifacts.actual, undefined);
+  });
+
+  it('lets an update pass a layout-only capture, which has no written baseline to record', async () => {
+    // A width only the audit measures compares nothing, so the spec records no baseline
+    // written for it — in an update as in a run. Read as a missing record, every such
+    // width made the update unreadable, and a clean update failed.
+    const { reporter, outputDir } = await setup(
+      stories,
+      0,
+      { mode: 'update' },
+      { layout: { mode: 'fail', widths: [480] } },
+    );
+    let status: unknown;
+    await withCapturedStdout(async () => {
+      reporter.onTestEnd(
+        testTitled('a--one @480 [layout]'),
+        result({
+          annotations: [
+            { type: 'diopsis-layout', description: JSON.stringify({ findings: [], total: 0 }) },
+          ],
+        }),
+      );
+      status = await reporter.onEnd({ status: 'passed' } as FullResult);
+    });
+    assert.equal(status, undefined);
+    const summary = await summaryAt(outputDir);
+    assert.equal('unreadable' in summary, false);
+    const capture = summary.captures.find((c) => c.storyId === 'a--one' && c.width === 480);
+    assert.equal(capture?.status, 'unchanged');
+    assert.deepEqual(capture?.layout?.findings, []);
   });
 
   it('records a width the audit could not measure, and says so on the line', async () => {

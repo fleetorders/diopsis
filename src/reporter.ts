@@ -506,8 +506,14 @@ export default class DiopsisReporter implements Reporter {
     }
 
     // An update passes whatever it writes: without the spec's record of what that was, the
-    // capture would read as unchanged.
-    if (this.options.mode === 'update' && result.status === 'passed' && !writtenOf(result)) {
+    // capture would read as unchanged. A layout-only capture writes nothing — it compares
+    // no baseline — so it carries no such record in an update any more than in a run.
+    if (
+      this.options.mode === 'update' &&
+      result.status === 'passed' &&
+      !planned.layoutOnly &&
+      !writtenOf(result)
+    ) {
       this.unreadable = true;
       return;
     }
@@ -556,9 +562,16 @@ export default class DiopsisReporter implements Reporter {
     // A capture whose last load matched, or failed before its comparison, shows its baseline
     // alone: the images on disk are an earlier load's, which that load never rewrote, and
     // accept would copy them over the baseline.
+    // The layout audit's evidence shot is none of those images: the audit runs once the
+    // comparison matched, on the page the load that matched left. It is the one artifact a
+    // layout finding has to show, and 'report' mode places every finding on a capture that
+    // reads as unchanged.
+    const evidence = result.attachments.filter(
+      (attachment) => attachment.name === `${LAYOUT_PATH_SEGMENT}-shot`,
+    );
     const artifacts = this.artifactsFor(
       planned.snapshotPath,
-      verdict.status === 'unchanged' || (recorded && !differs) ? [] : result.attachments,
+      verdict.status === 'unchanged' || (recorded && !differs) ? evidence : result.attachments,
     );
     const timing = timingOf(result);
     const audited = a11yViolationsOf(result);
