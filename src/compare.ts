@@ -24,6 +24,9 @@ export interface CompareResult {
 // The standard perceptual metric: colour distance in YIQ space, where the eye's luma
 // sensitivity outranks its chroma sensitivity. The 35215 scale is what turns a 0–1
 // threshold into that distance's cut-off.
+// Every number here is the test runner's own: a fresh load is judged by the runner's
+// comparator, which measures a pixel with this metric, and a shared load by this copy of it.
+// That is what lets a shared load only confirm. test/compare.test.ts keeps the two in step.
 const Y_R = 0.29889531;
 const Y_G = 0.58662247;
 const Y_B = 0.11448223;
