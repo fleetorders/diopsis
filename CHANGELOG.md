@@ -4,6 +4,10 @@
 
 ### Patch Changes
 
+- An update no longer fails when the layout audit measures a width no baseline covers: that
+  width writes nothing, and the update now reads it as intended. A width whose comparison
+  matched keeps the layout audit's evidence screenshot, so a finding reported in report mode
+  shows the picture it is about.
 - Run artifacts no longer carry what the masks exist to keep out: Playwright's
   `error-context.md` — an aria snapshot of the whole page, masked regions included as plain
   text — is removed when the run ends, before a CI job can upload it. A layout-only width in
