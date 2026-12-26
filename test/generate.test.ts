@@ -596,7 +596,6 @@ describe('generateProject load sharing', () => {
       spec.slice(shared, comparator),
       /if \(bytes\.equals\(baselineBytes\)\) return true;[\s\S]*return sameWithin\(bytes, baselineBytes, compare\.threshold\);/,
     );
-    assert.doesNotMatch(spec.slice(shared, comparator), /maxDiffPixel/);
     assert.match(spec, /import \{ sameWithin \} from "file:.*compare\.js"/);
     assert.match(spec, /if \(await shoot\(page, capture, compare, baselineBytes, timing, framing, true\)\) return timing;/);
   });

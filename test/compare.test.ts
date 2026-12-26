@@ -131,10 +131,24 @@ describe('sameWithin', () => {
   });
 
   it('forgives no pixel over the threshold, however few', () => {
-    // One pixel of twenty-four: far inside any share of differing pixels a comparison allows.
-    const [base, head] = pairWithPixel([0, 0, 0]);
+    // One pixel of ten thousand is a 0.01% share: inside the 0.1% a comparison allows by
+    // default, so the comparator passes this picture where the shared load discards it.
+    const base = solid(100, 100, [128, 128, 128]);
+    const touched = Uint8Array.from(decodePng(base).rgba);
+    touched.set([0, 0, 0], 0);
+    const head = encodePng(100, 100, touched);
     assert.equal(comparePng(base, head, 0.2).diffPixels, 1);
+    assert.ok(1 / (100 * 100) < 0.001);
     assert.equal(sameWithin(base, head, 0.2), false);
+  });
+
+  it('confirms nothing against a threshold that is not a finite number', () => {
+    // Such a threshold holds no pixel over any limit: without the guard two different
+    // pictures pass, whatever stood in the threshold's place.
+    const [base, head] = pairWithPixel([0, 0, 0]);
+    for (const threshold of [undefined, Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.equal(sameWithin(base, head, threshold as number), false, String(threshold));
+    }
   });
 
   it('agrees with the comparison on where the threshold lies', () => {

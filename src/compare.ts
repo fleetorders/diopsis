@@ -122,9 +122,15 @@ export function comparePng(a: Uint8Array, b: Uint8Array, threshold = 0.1): Compa
  * Whether two PNG byte streams show one picture to the per-pixel threshold: the same size,
  * and no pixel further from its counterpart than the threshold allows. Nothing else is
  * forgiven: no number of differing pixels, and no pixel for being anti-aliased. A file that
- * cannot be decoded counts as a difference: it is not provably the same picture.
+ * cannot be decoded counts as a difference: it is not provably the same picture. So does a
+ * threshold that is not a finite number, which would hold no pixel over any limit.
  */
-export function sameWithin(one: Uint8Array, two: Uint8Array, threshold: number): boolean {
+export function sameWithin(
+  one: Uint8Array,
+  two: Uint8Array,
+  threshold: number,
+): boolean {
+  if (!Number.isFinite(threshold)) return false;
   let base;
   let head;
   try {
