@@ -1,6 +1,6 @@
-import { existsSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import path from 'node:path';
+import path, { dirname } from 'node:path';
 
 import {
   ACCEPTED_A11Y_FILENAME,
@@ -10,6 +10,8 @@ import {
   type AcceptedAccessibility,
   type RawA11yViolation,
 } from './accessibility.ts';
+import type { LayoutFinding } from './layout.ts';
+import { LAYOUT_PATH_SEGMENT } from './matrix.ts';
 import type {
   FullConfig,
   FullResult,
@@ -29,6 +31,7 @@ import {
   TIMING_KEYS,
   totalsFor,
   type CaptureArtifacts,
+  type CaptureLayout,
   type CaptureResult,
   type CaptureStatus,
   type CaptureTiming,
@@ -86,6 +89,9 @@ export function artifactsOf(
     const base = path.basename(attachment.path);
     if (base.endsWith('-expected.png')) artifacts.expected = relative;
     else if (base.endsWith('-diff.png')) artifacts.diff = relative;
+    // The layout audit's evidence shot has its own slot: it must never read as a render
+    // the comparison produced, or `accept` would offer it as a baseline.
+    else if (attachment.name === `${LAYOUT_PATH_SEGMENT}-shot`) artifacts.shot = relative;
     else artifacts.actual = relative;
   }
   return artifacts;
@@ -151,6 +157,44 @@ function a11yViolationsOf(result: TestResult): RawA11yViolation[] | undefined {
 }
 
 /**
+ * The layout audit's record for one width, recorded the same way as the accessibility
+ * audit's. Present only on a capture the run measured, findings or not; an unreadable
+ * payload reads as unmeasured, never as clean. A payload from before the audit carried its
+ * own totals — a bare findings array — still reads, with the list's length as its total.
+ */
+function layoutOf(result: TestResult): CaptureLayout | undefined {
+  const description = result.annotations.find((a) => a.type === 'diopsis-layout')?.description;
+  if (!description) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(description);
+    if (Array.isArray(parsed)) {
+      return { findings: parsed as LayoutFinding[], total: parsed.length };
+    }
+    if (parsed === null || typeof parsed !== 'object') return undefined;
+    const record = parsed as Record<string, unknown>;
+    if (!Array.isArray(record.findings)) return undefined;
+    const analysis = record as {
+      findings: LayoutFinding[];
+      total?: unknown;
+      counts?: unknown;
+      candidateCap?: unknown;
+      walkTruncated?: unknown;
+      measureFailed?: unknown;
+    };
+    return {
+      findings: analysis.findings,
+      ...(typeof analysis.total === 'number' ? { total: analysis.total } : {}),
+      ...(isCounts(analysis.counts) ? { counts: analysis.counts } : {}),
+      ...(analysis.candidateCap === true ? { candidateCap: true } : {}),
+      ...(analysis.walkTruncated === true ? { walkTruncated: true } : {}),
+      ...(analysis.measureFailed === true ? { measureFailed: true } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * What the spec recorded when a capture differed: the comparator's message for each load
  * that differed, in order, whether a later load matched, and whether the last retake failed
  * before it could be compared. A capture that differs is
@@ -180,6 +224,12 @@ export function differencesOf(
   } catch {
     return undefined;
   }
+}
+
+/** Whether a parsed `counts` has the analysis shape: kind names mapped to numbers. */
+function isCounts(value: unknown): value is CaptureLayout['counts'] {
+  if (value === null || typeof value !== 'object') return false;
+  return Object.values(value).every((count) => typeof count === 'number');
 }
 
 /** Where a capture's time went, as the spec measured it; whole milliseconds per phase. */
@@ -237,6 +287,136 @@ function notRunCapture(planned: PlannedCapture): CaptureResult {
  * lets Diopsis delegate the runner and still own the part that is differentiated
  * (docs/decisions.md, D-045).
  */
+/** Whether `target` is `root` itself or below it, both already resolved to real paths. */
+function inside(root: string, target: string): boolean {
+  const relative = path.relative(root, target);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+/** A path resolved to its real self when it exists, left lexical when it does not yet. */
+function realpathish(target: string): string {
+  try {
+    return realpathSync(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
+/**
+ * Remove every `error-context.md` Playwright wrote under the run's `test-results`: the
+ * file is an aria snapshot of the whole page as Playwright saw it — every text on it,
+ * including the text of the regions the run masks specifically to keep them out of review
+ * — and it is written for a workflow Diopsis does not have, pasting an error into an
+ * assistant. The self-contained report is the review surface, so the file never outlives
+ * the run that produced it.
+ */
+function removeErrorContexts(outputDir: string): void {
+  const visit = (dir: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      // Nothing there: nothing to remove.
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) visit(full);
+      else if (entry.name === 'error-context.md') rmSync(full, { force: true });
+    }
+  };
+  visit(path.join(outputDir, 'test-results'));
+}
+
+/**
+ * Create `dir` under `root`, one step at a time, refusing the moment an existing step is
+ * not a real directory: `mkdir -p` through a symlinked step would go on creating below the
+ * link, outside the tree the run owns. Returns whether `dir` exists as a real directory
+ * inside `root`.
+ */
+function ensureDirInside(root: string, dir: string): boolean {
+  const relative = path.relative(root, dir);
+  if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) return false;
+  let current = root;
+  for (const step of relative.split(path.sep)) {
+    current = path.join(current, step);
+    let stat;
+    try {
+      stat = lstatSync(current);
+    } catch {
+      // Not there yet: ours to create.
+    }
+    if (stat) {
+      if (!stat.isDirectory()) return false;
+    } else {
+      try {
+        mkdirSync(current);
+      } catch {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Copy a baseline into the shard it travels with, verifying both ends resolve where they
+ * claim before any bytes move. `copyFileSync` follows symlinks: a baseline planted as a
+ * link out of the snapshot directory would carry bytes the run never wrote into the shard —
+ * where the merge's containment check, seeing them already inside, would vouch for them —
+ * and a `baselines/` step in the output directory replaced by a link would write them
+ * somewhere the review never named. A copy that cannot be verified is refused: the shard
+ * keeps no before-image rather than one it cannot vouch for, and the report says so where
+ * the image would be.
+ */
+function copyShardBaseline(
+  baseline: string,
+  destination: string,
+  snapshotRoot: string,
+  outputRoot: string,
+): boolean {
+  try {
+    if (!inside(realpathSync(snapshotRoot), realpathSync(baseline))) return false;
+    if (!ensureDirInside(outputRoot, dirname(destination))) return false;
+    // The final path may not be a link either: an existing symlink would have the copy
+    // written through it. Anything else there is a previous copy this run owns and replaces.
+    let existing;
+    try {
+      existing = lstatSync(destination);
+    } catch {
+      // Absent: the copy's to make.
+    }
+    if (existing?.isSymbolicLink()) return false;
+    copyFileSync(baseline, destination);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Clear the baseline copies a shard keeps inside its output directory. They are rebuilt by
+ * the run that owns them: an earlier run of the same shard — one narrowed to fewer stories
+ * — would otherwise leave its copies behind, and uploading the shard would ship screenshots
+ * the run never took. The one thing this deletion must never take is the configured
+ * baselines themselves: a snapshot directory overlapping the copy directory — inside it, or
+ * around it — is sent apart with a warning rather than cleared. Every path that empties a
+ * shard goes through here, the two that never reach the reporter included.
+ */
+export function clearShardCopies(outputDir: string, snapshotDirAbs: string): void {
+  const copies = path.join(outputDir, 'baselines');
+  const resolvedCopies = realpathish(copies);
+  const resolvedSnapshots = realpathish(snapshotDirAbs);
+  if (inside(resolvedCopies, resolvedSnapshots) || inside(resolvedSnapshots, resolvedCopies)) {
+    process.stderr.write(
+      'warning: the snapshot directory overlaps the shard baseline copies — not clearing ' +
+        'them; configure snapshotDir and outputDir apart.\n',
+    );
+    return;
+  }
+  rmSync(copies, { recursive: true, force: true });
+}
+
 export default class DiopsisReporter implements Reporter {
   private readonly options: DiopsisReporterOptions;
   private readonly results = new Map<string, CaptureResult>();
@@ -280,6 +460,13 @@ export default class DiopsisReporter implements Reporter {
    * Playwright's "expected" attachment points at the baseline file itself, whose name carries
    * no `-expected` suffix to sort it by — and the baseline is exactly what the report's
    * before-image should be anyway.
+   *
+   * A shard's before-image must also travel with the shard: the merge that embeds it runs on
+   * another machine, where the snapshot directory the relative path climbs up to may not
+   * exist — and `merge` refuses an artifact that resolves outside the shard's own directory,
+   * which every path to the snapshot directory does. So a shard run copies the baseline under
+   * `baselines/` inside its output directory and names that, keeping the shard self-contained
+   * and the directory check intact.
    */
   private artifactsFor(
     snapshotPath: string,
@@ -289,13 +476,22 @@ export default class DiopsisReporter implements Reporter {
     if (!artifacts.expected) {
       const baseline = path.join(this.options.snapshotDirAbs, snapshotPath);
       if (existsSync(baseline)) {
-        artifacts.expected = displayPath(this.options.outputDir, baseline);
+        if (this.options.shard) {
+          const copy = path.join(this.options.outputDir, 'baselines', snapshotPath);
+          if (copyShardBaseline(baseline, copy, this.options.snapshotDirAbs, this.options.outputDir)) {
+            artifacts.expected = displayPath(this.options.outputDir, copy);
+          }
+        } else {
+          artifacts.expected = displayPath(this.options.outputDir, baseline);
+        }
       }
     }
     return artifacts;
   }
 
   async onBegin(_config: FullConfig): Promise<void> {
+    // The baseline copies go first, through the door every shard clears them by.
+    if (this.options.shard) clearShardCopies(this.options.outputDir, this.options.snapshotDirAbs);
     this.plan = JSON.parse(await readFile(this.options.planPath, 'utf8')) as RunPlan;
     // Built once here: re-indexing per test was the reporter's own quadratic on large suites.
     this.planByTitle = indexPlanByTitle(this.plan.captures);
@@ -316,8 +512,14 @@ export default class DiopsisReporter implements Reporter {
     }
 
     // An update passes whatever it writes: without the spec's record of what that was, the
-    // capture would read as unchanged.
-    if (this.options.mode === 'update' && result.status === 'passed' && !writtenOf(result)) {
+    // capture would read as unchanged. A layout-only capture writes nothing — it compares
+    // no baseline — so it carries no such record in an update any more than in a run.
+    if (
+      this.options.mode === 'update' &&
+      result.status === 'passed' &&
+      !planned.layoutOnly &&
+      !writtenOf(result)
+    ) {
       this.unreadable = true;
       return;
     }
@@ -331,12 +533,12 @@ export default class DiopsisReporter implements Reporter {
 
     // A capture that differed passed its test with the differences recorded; the last load
     // decides it, and an earlier load that differed is what makes a match unstable. The
-    // record stands when the accessibility audit failed the test after the comparison; any
-    // other result, a retake that failed before its comparison included, is read from the
-    // test itself.
+    // record stands when an audit failed the test after the comparison; any other result, a
+    // retake that failed before its comparison included, is read from the test itself.
     const recorded = differencesOf(result);
     const differs = recorded !== undefined && !recorded.matched && !recorded.retakeFailed;
-    const baseline = baselineOf(result);
+    // A layout-only capture compares nothing, so no baseline state can make it new.
+    const baseline = planned.layoutOnly ? undefined : baselineOf(result);
     const differed = (message: string): ReturnType<typeof classify> =>
       classify({ passed: false, errorText: differenceText(message), baseline });
     const lastDifference = recorded?.differences[recorded.differences.length - 1] ?? '';
@@ -349,6 +551,7 @@ export default class DiopsisReporter implements Reporter {
           timedOut: result.status === 'timedOut',
           baseline,
           written: writtenOf(result),
+          update: this.options.mode === 'update',
         });
     // The load that differed first, when this result's own loads disagreed and the capture
     // matched in the end.
@@ -365,15 +568,23 @@ export default class DiopsisReporter implements Reporter {
     // A capture whose last load matched, or failed before its comparison, shows its baseline
     // alone: the images on disk are an earlier load's, which that load never rewrote, and
     // accept would copy them over the baseline.
+    // The layout audit's evidence shot is none of those images: the audit runs once the
+    // comparison matched, on the page the load that matched left. It is the one artifact a
+    // layout finding has to show, and 'report' mode places every finding on a capture that
+    // reads as unchanged.
+    const evidence = result.attachments.filter(
+      (attachment) => attachment.name === `${LAYOUT_PATH_SEGMENT}-shot`,
+    );
     const artifacts = this.artifactsFor(
       planned.snapshotPath,
-      verdict.status === 'unchanged' || (recorded && !differs) ? [] : result.attachments,
+      verdict.status === 'unchanged' || (recorded && !differs) ? evidence : result.attachments,
     );
     const timing = timingOf(result);
     const audited = a11yViolationsOf(result);
     const marked = audited
       ? markViolations(audited, acceptedFor(this.acceptedA11y, planned.storyId, planned.mode))
       : undefined;
+    const layout = layoutOf(result);
     const capture: CaptureResult = {
       storyId: planned.storyId,
       storyTitle: planned.storyTitle,
@@ -394,6 +605,8 @@ export default class DiopsisReporter implements Reporter {
       ...(marked
         ? { accessibility: { violations: marked.violations, new: marked.newCount } }
         : {}),
+      // The layout record follows the same rule per width: measured-clean is a fact.
+      ...(layout !== undefined ? { layout } : {}),
       ...(timing ? { timing } : {}),
       artifacts,
     };
@@ -474,6 +687,9 @@ export default class DiopsisReporter implements Reporter {
   async onEnd(runResult: FullResult): Promise<{ status?: FullResult['status'] } | undefined> {
     // Every region pass must land before the summary freezes the results it mutates.
     await Promise.all(this.regionWork);
+    // Before anything reads or uploads this run's artifacts: Playwright's error contexts
+    // carry the whole page as text, masks and all, and are not part of the review.
+    removeErrorContexts(this.options.outputDir);
     const interrupted = runResult.status === 'interrupted';
     // Report in plan order, so the list is stable between runs rather than finish-order.
     // A capture the run never reached is still listed: an interrupted run must not
@@ -552,6 +768,13 @@ export default class DiopsisReporter implements Reporter {
         .filter((capture) => (capture.accessibility?.new ?? 0) > 0)
         .map((capture) => capture.storyId),
     );
+    // The layout audit has no accepted set: every finding is new, so its line counts
+    // findings, and only when there are any.
+    const layoutStories = new Set(
+      ordered
+        .filter((capture) => (capture.layout?.findings.length ?? 0) > 0)
+        .map((capture) => capture.storyId),
+    );
 
     // The run header already ends in a blank line; opening with another printed two.
     const lines = [
@@ -568,16 +791,38 @@ export default class DiopsisReporter implements Reporter {
               `in ${a11yStories.size} ${a11yStories.size === 1 ? 'story' : 'stories'}`,
           ]
         : []),
+      ...(layoutStories.size > 0
+        ? [
+            `  layout    ${totals.layoutFindings} ${totals.layoutFindings === 1 ? 'finding' : 'findings'} ` +
+              `in ${layoutStories.size} ${layoutStories.size === 1 ? 'story' : 'stories'}`,
+          ]
+        : []),
       '',
     ];
 
     const listedFrom = lines.length;
     for (const capture of ordered) {
       const newFindings = capture.accessibility?.new ?? 0;
-      // A capture that neither needs review nor carries new findings prints nothing; an
+      const layoutCount = capture.layout?.total ?? capture.layout?.findings.length ?? 0;
+      // A capture that neither needs review nor carries findings prints nothing; an
       // audited capture in 'report' mode still prints its findings even when its pixels
-      // matched, because the findings are the review.
-      if (capture.status === 'unchanged' && !capture.unstable && newFindings === 0) continue;
+      // matched, because the findings are the review. Incomplete coverage prints the same
+      // way: an audit that judged only part of the page must not read as a completed clean
+      // one — the finding it never reached is indistinguishable from one it never had —
+      // and a width the audit could not measure at all is the same fact.
+      const layoutIncomplete =
+        capture.layout?.candidateCap === true ||
+        capture.layout?.walkTruncated === true ||
+        capture.layout?.measureFailed === true;
+      if (
+        capture.status === 'unchanged' &&
+        !capture.unstable &&
+        newFindings === 0 &&
+        layoutCount === 0 &&
+        !layoutIncomplete
+      ) {
+        continue;
+      }
       // A first update is all new baselines, and the count has already said so.
       const counted = summary.mode === 'update' && capture.status === 'new';
       if ((capture.status !== 'unchanged' && !counted) || capture.unstable) {
@@ -614,6 +859,34 @@ export default class DiopsisReporter implements Reporter {
             );
           }
         }
+      }
+      // The layout audit's line carries the width, because the same story can be broken at
+      // one width and clean at another — that difference is the finding. The kinds and the
+      // count come from the analysis's own totals, so a page with more findings than the
+      // display list holds still counts — and says — all of them; a capped or truncated
+      // audit says that too, findings or none.
+      if ((layoutCount > 0 || layoutIncomplete) && capture.layout) {
+        const layout = capture.layout;
+        const kinds =
+          layout.counts ??
+          layout.findings.reduce<Record<string, number>>((byKind, finding) => {
+            byKind[finding.kind] = (byKind[finding.kind] ?? 0) + 1;
+            return byKind;
+          }, {});
+        const parts = [
+          Object.entries(kinds)
+            .map(([kind, n]) => `${kind} ×${n ?? 0}`)
+            .join(', '),
+          ...(layoutCount > layout.findings.length
+            ? [`+${layoutCount - layout.findings.length} more`]
+            : []),
+          ...(layout.candidateCap ? ['overlap coverage capped'] : []),
+          ...(layout.walkTruncated ? ['walk stopped at its limit'] : []),
+          ...(layout.measureFailed ? ['measurement failed at this width'] : []),
+        ].filter(Boolean);
+        lines.push(
+          `  ! ${capture.storyId}${capture.mode ? `[@${capture.mode}]` : ''} @${capture.width}  ${parts.join('; ')}`,
+        );
       }
     }
 

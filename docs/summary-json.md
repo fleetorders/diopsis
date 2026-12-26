@@ -66,7 +66,7 @@ dashboard, or an agent wiring Diopsis into something else reads this, not the te
 | `mode` | `"run"` \| `"update"` | Whether baselines were verified or regenerated |
 | `unreadable` | `true` | Present only when some results could not be read: those captures are missing from this file, and the run failed |
 | `snapshotDir` | string | The configured baseline directory, as written |
-| `totals` | object | Counts per status, plus `captures` and the distinct `stories` behind them |
+| `totals` | object | Counts per status, plus `captures` and the distinct `stories` behind them; a run with the layout audit on adds `layoutFindings` |
 | `changedStories` | string[] | Story ids with at least one capture needing review, sorted. Usually all a bot needs |
 | `captures` | object[] | **Every capture the run shot**, in plan order — not only the interesting ones. A full run shoots every capture it planned; a change-aware run (`--changed`) shoots the affected ones and lists the rest under `carried` |
 | `carried` | object[] | Change-aware runs only: the planned captures the run did not shoot, each `{ storyId, width, mode?, state? }`; their baselines stand. `totals.carried` counts them |
@@ -78,9 +78,15 @@ or rewritten with different pixels. They need no review, so `changedStories` lea
 `diffPixels` and `diffRatio` appear only when the comparator reported them. A changed capture
 also carries `regions` — up to 20 boxes `{ x, y, width, height, pixels }` in image pixels,
 largest first, with `regionsDropped` counting any beyond that — and `size`, the dimensions of
-its render. `error` appears only when something failed, and `artifacts` holds whichever of `expected`, `actual` and `diff` exist, as
+its render. `error` appears only when something failed, and `artifacts` holds whichever of `expected`, `actual`, `diff` and `shot` exist, as
 paths **relative to `outputDir`** so a run stays portable when the directory is moved or
-downloaded from CI.
+downloaded from CI. A capture the layout audit measured carries
+`layout: { findings: [...], total, counts, candidateCap?, walkTruncated? }` — present when
+it found nothing, too, so a measured-clean width is told apart from a width nothing
+measured. `findings` is capped for reading while `total` and `counts` cover everything
+detected, and `candidateCap` or `walkTruncated` mark an audit that judged only part of the
+page; `shot` is that audit's evidence screenshot, taken only of a capture with findings,
+masked like any other capture, and never adoptable as a baseline.
 
 `timing` says where a photographed capture's time went, in whole milliseconds: `load` from
 clearing the previous story to the parsed document, `settle` for the waits after it, `shot`
@@ -90,8 +96,9 @@ of a narrower width (`shareLoads`) loaded nothing: its `load` is `0`, and `settl
 resize and the waits after it. `discarded` is the time spent on such a shared load when it
 did not show the baseline, before the fresh load the other phases then describe. `retake` is
 the time spent on fresh loads of a capture that differed, and `audit` the accessibility audit.
-Those three appear only when they happened. A capture that failed before it was photographed
-has no `timing`.
+Those three appear only when they happened. A capture whose story never finished loading has no
+`timing`; one that failed after that — in the shot, a retake or an audit — keeps the phases
+measured before the failure, and a phase that failed reads `0`.
 
 Two things are deliberate. `captures` lists every capture the run shot rather than only the changed
 ones, so a consumer can diff one run's coverage against another's; for a change-aware run that

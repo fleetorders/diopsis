@@ -24,6 +24,9 @@ export interface CompareResult {
 // The standard perceptual metric: colour distance in YIQ space, where the eye's luma
 // sensitivity outranks its chroma sensitivity. The 35215 scale is what turns a 0–1
 // threshold into that distance's cut-off.
+// Every number here is the test runner's own: a fresh load is judged by the runner's
+// comparator, which measures a pixel with this metric, and a shared load by this copy of it.
+// That is what lets a shared load only confirm. test/compare.test.ts keeps the two in step.
 const Y_R = 0.29889531;
 const Y_G = 0.58662247;
 const Y_B = 0.11448223;
@@ -122,9 +125,15 @@ export function comparePng(a: Uint8Array, b: Uint8Array, threshold = 0.1): Compa
  * Whether two PNG byte streams show one picture to the per-pixel threshold: the same size,
  * and no pixel further from its counterpart than the threshold allows. Nothing else is
  * forgiven: no number of differing pixels, and no pixel for being anti-aliased. A file that
- * cannot be decoded counts as a difference: it is not provably the same picture.
+ * cannot be decoded counts as a difference: it is not provably the same picture. So does a
+ * threshold that is not a finite number, which would hold no pixel over any limit.
  */
-export function sameWithin(one: Uint8Array, two: Uint8Array, threshold: number): boolean {
+export function sameWithin(
+  one: Uint8Array,
+  two: Uint8Array,
+  threshold: number,
+): boolean {
+  if (!Number.isFinite(threshold)) return false;
   let base;
   let head;
   try {

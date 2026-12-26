@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 
 import { comparePng, sameWithin } from '../src/compare.ts';
@@ -117,6 +120,46 @@ function pairWithPixel(rgb: [number, number, number]) {
   return [base, encodePng(6, 4, touched)] as const;
 }
 
+/**
+ * The coefficients src/compare.ts judges a pixel by, read from the file as written: the nine
+ * of the colour metric, the three weights of its distance and the scale of its limit.
+ */
+function coefficientsOf(metric: string): number[] {
+  const block = metric.slice(metric.indexOf('const Y_R'), metric.indexOf('interface Rgb'));
+  const named = Array.from(block.matchAll(/= (-?[\d.]+);/g), (match) => Number(match[1]));
+  const weights = metric.match(
+    /return ([\d.]+) \* dY \* dY \+ ([\d.]+) \* dI \* dI \+ ([\d.]+) \* dQ \* dQ;/,
+  );
+  const scale = metric.match(/return (\d+) \* threshold \* threshold;/);
+  const found = [...named, ...(weights ?? []).slice(1), ...(scale ?? []).slice(1)].map(Number);
+  assert.equal(found.length, 13, 'the metric gained or lost a coefficient: read it anew here');
+  return found;
+}
+
+describe('the metric', () => {
+  it('is the one the installed test runner compares with', () => {
+    // A fresh load is judged by the runner's own comparator and a shared load by the copy of
+    // its metric in src/compare.ts, which is what lets a shared load only confirm: a runner
+    // upgrade that changes a coefficient would let it confirm more. The runner ships the
+    // comparator inside a bundle no module can import, so the copy is held to the bundle's
+    // text. That sees a changed coefficient, not a changed formula.
+    const fromTest = createRequire(import.meta.url);
+    const fromPlaywright = createRequire(fromTest.resolve('playwright/package.json'));
+    const lib = join(dirname(fromPlaywright.resolve('playwright-core/package.json')), 'lib');
+    let bundle: string;
+    try {
+      bundle = readFileSync(join(lib, 'coreBundle.js'), 'utf8');
+    } catch {
+      assert.fail(`the runner's comparator is no longer in ${join(lib, 'coreBundle.js')}: find it, then check the copy in src/compare.ts`);
+    }
+    const metric = readFileSync(new URL('../src/compare.ts', import.meta.url), 'utf8');
+    for (const coefficient of coefficientsOf(metric)) {
+      const spelled = String(Math.abs(coefficient)).replace('.', '\\.');
+      assert.match(bundle, new RegExp(`(?<![\\d.])${spelled}(?![\\d.])`), String(coefficient));
+    }
+  });
+});
+
 describe('sameWithin', () => {
   it('passes one picture, whatever bytes encode it', () => {
     const image = solid(6, 4, [128, 128, 128]);
@@ -131,10 +174,24 @@ describe('sameWithin', () => {
   });
 
   it('forgives no pixel over the threshold, however few', () => {
-    // One pixel of twenty-four: far inside any share of differing pixels a comparison allows.
-    const [base, head] = pairWithPixel([0, 0, 0]);
+    // One pixel of ten thousand is a 0.01% share: inside the 0.1% a comparison allows by
+    // default, so the comparator passes this picture where the shared load discards it.
+    const base = solid(100, 100, [128, 128, 128]);
+    const touched = Uint8Array.from(decodePng(base).rgba);
+    touched.set([0, 0, 0], 0);
+    const head = encodePng(100, 100, touched);
     assert.equal(comparePng(base, head, 0.2).diffPixels, 1);
+    assert.ok(1 / (100 * 100) < 0.001);
     assert.equal(sameWithin(base, head, 0.2), false);
+  });
+
+  it('confirms nothing against a threshold that is not a finite number', () => {
+    // Such a threshold holds no pixel over any limit: without the guard two different
+    // pictures pass, whatever stood in the threshold's place.
+    const [base, head] = pairWithPixel([0, 0, 0]);
+    for (const threshold of [undefined, Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.equal(sameWithin(base, head, threshold as number), false, String(threshold));
+    }
   });
 
   it('agrees with the comparison on where the threshold lies', () => {

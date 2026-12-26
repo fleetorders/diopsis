@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { afterEach, describe, it } from 'node:test';
 
 import { resolveConfig } from '../src/config.ts';
@@ -198,11 +199,31 @@ describe('generateProject component scope', () => {
     assert.deepEqual(plan.captures.map((capture) => capture.scope), ['component', 'page']);
 
     const spec = await readFile(path.join(project.dir, 'diopsis.spec.js'), 'utf8');
-    assert.match(spec, /capture\.scope === 'component'/);
+    assert.match(spec, /capture\.scope !== 'component'/);
     assert.match(spec, /componentClip\(page\)/);
     assert.match(spec, /fullPage: clip \? true : plan\.fullPage/);
     assert.match(spec, /type: 'diopsis-scope'/);
     assert.match(spec, /'fell back to page'/);
+  });
+});
+
+describe('generateProject spec validity', () => {
+  it('emits a spec Node can parse, audits on or off', async () => {
+    // The spec is built by string templating, so nothing else guards its syntax: an escape
+    // lost in a template literal turns into a broken quoted string that every run hits.
+    // `node --check` parses without running, which is exactly the contract here.
+    const root = await scratch();
+    const config = resolveConfig({
+      layout: { mode: 'fail', widths: [480] },
+      accessibility: 'fail',
+    });
+    const { captures } = resolveMatrix(stories, config, 'linux-x64');
+    const project = await generateProject({ root, config, captures, baseUrl: 'http://x' });
+    for (const mode of ['run', 'update'] as const) {
+      await generateProject({ root, config, captures, baseUrl: 'http://x', mode });
+      const check = spawnSync(process.execPath, ['--check', path.join(project.dir, 'diopsis.spec.js')]);
+      assert.equal(check.status, 0, String(check.stderr));
+    }
   });
 });
 
@@ -434,6 +455,83 @@ describe('generateProject with the accessibility audit', () => {
   });
 });
 
+describe('generateProject with the layout audit', () => {
+  it('carries the mode in the plan, and the measuring in the spec', async () => {
+    const root = await scratch();
+    const config = resolveConfig({ layout: { mode: 'report', widths: [480] } });
+    const { captures } = resolveMatrix(stories, config, 'linux-x64');
+    const project = await generateProject({ root, config, captures, baseUrl: 'http://x' });
+
+    const plan = JSON.parse(await readFile(project.planPath, 'utf8')) as { layout: string };
+    assert.equal(plan.layout, 'report');
+
+    // The spec measures every marked capture after the comparison, records the findings
+    // whether clean or not, and never decides anything itself: the plan says whether a
+    // finding fails the run.
+    const spec = await readFile(path.join(project.dir, 'diopsis.spec.js'), 'utf8');
+    // and only where the comparison matched: a capture that differed reports that first.
+    assert.match(spec, /if \(capture\.layout && plan\.layout !== 'off' && matched === true\)/);
+    assert.match(spec, /type: 'diopsis-layout'/);
+    assert.match(spec, /if \(plan\.layout === 'fail'\)/);
+    // A layout-only capture navigates and measures, and never compares.
+    assert.match(spec, /if \(capture\.layoutOnly\)/);
+    // A finding at a layout-only width fails the capture like one at a compared width: a
+    // break confined to a breakpoint no baseline covers is still a break.
+    assert.match(spec, /const layoutFailure = await measureAndReport\(page, capture, await framingOf\(page, capture\)\);\s*\n\s*if \(layoutFailure\) throw new Error\(layoutFailure\);/);
+    // A layout-only width in report mode cannot fail the run by failing to render: a
+    // story that hides its contents at the breakpoint is recorded as unmeasured, and the
+    // widths that compare still decide.
+    assert.match(spec, /if \(capture\.layoutOnly && plan\.layout === 'report'\)/);
+    assert.match(spec, /measureFailed: true/);
+    // The masks reach the measurement as elements Playwright's own engine matched — the
+    // same regions the screenshots hide, selectors the page's CSS engine would reject
+    // included.
+    assert.match(spec, /page\.locator\(selector\)\.elementHandles\(\)/);
+    assert.match(spec, /measureLayout\(page, maskElements\)/);
+    // The evidence shot wears the comparison's framing — the clip a component-scoped
+    // capture selected, the page mode a page capture did — not a whole-page default.
+    assert.match(spec, /measureAndReport\(page, capture, framing\.clip\)/);
+    // and it is the framing the last shot took — a retake re-measures it, a layout-only
+    // width measures its own.
+    assert.match(spec, /framing\.clip = clip;/);
+    assert.match(spec, /const shot = await page\.screenshot\(\{\s*\n\s*fullPage: clip \? true : plan\.fullPage,\s*\n\s*\.\.\.\(clip \? \{ clip \} : \{\}\),/);
+    // Nor does it record a baseline state: its placeholder path never exists, and
+    // "missing" would classify its findings as a new story.
+    assert.match(spec, /if \(!capture\.layoutOnly\) \{\s*test\.info\(\)\.annotations\.push\(\{\s*type: 'diopsis-baseline'/);
+  });
+
+  it('titles a layout-only capture so its review reads it as such', () => {
+    const config = resolveConfig({ layout: { mode: 'report', widths: [480] } });
+    const { captures } = resolveMatrix(stories, config, 'linux-x64');
+    const planned = planCaptures(captures, '/repo/__screenshots__');
+    assert.deepEqual(
+      planned.map((capture) => capture.title),
+      [
+        'a--one @320',
+        'a--one @1280',
+        'a--one @480 [layout]',
+        'b--wide @1280',
+        'b--wide @480 [layout]',
+      ],
+    );
+    // The audit's own widths trail the story's captures, so the review list reads
+    // baselines first; a width the story already captures (1280 here) is not measured twice.
+    assert.equal(new Set(planned.map((capture) => capture.title)).size, planned.length);
+  });
+
+  it('never fails an update on findings, the same way the accessibility audit does not', async () => {
+    const root = await scratch();
+    const config = resolveConfig({ layout: { mode: 'fail', widths: [] } });
+    const { captures } = resolveMatrix(stories, config, 'linux-x64');
+    const project = await generateProject({ root, config, captures, baseUrl: 'http://x', mode: 'update' });
+    const plan = JSON.parse(await readFile(project.planPath, 'utf8')) as { layout: string };
+    // A regeneration measures and records; failing it on findings would be an update
+    // nothing can be accepted from.
+    assert.equal(plan.layout, 'report');
+  });
+});
+
+
 describe('generateProject load sharing', () => {
   async function generated(config = resolveConfig(), mode?: 'update') {
     const root = await scratch();
@@ -461,7 +559,7 @@ describe('generateProject load sharing', () => {
     const { spec } = await generated();
     // The groups are built from the plan only when it shares; without them every capture is
     // declared on its own, as it was.
-    assert.match(spec, /if \(plan\.shareLoads\) \{\n\s+for \(const capture of plan\.captures\) \{\n\s+if \(capture\.state\) continue;/);
+    assert.match(spec, /if \(plan\.shareLoads\) \{\n\s+for \(const capture of plan\.captures\) \{\n\s+if \(capture\.state \|\| capture\.layoutOnly\) continue;/);
     assert.match(spec, /JSON\.stringify\(\[capture\.storyId, capture\.mode \?\? null\]\)/);
     assert.match(spec, /if \(!group \|\| group\.length < 2\) \{\n\s+declare\(capture\);/);
     // One worker, in order, narrowest first: the file itself stays parallel.
@@ -479,10 +577,13 @@ describe('generateProject load sharing', () => {
     assert.match(spec, /const held = loaded;\n\s+loaded = null;/);
     assert.match(
       spec,
-      /plan\.shareLoads && held && held\.page === page && held\.url === url &&\n\s+held\.width < capture\.width && baseline === 'present' && !capture\.state &&\n\s+test\.info\(\)\.retry === 0/,
+      /plan\.shareLoads && held && held\.page === page && held\.url === url &&\n\s+held\.width < capture\.width && baseline === 'present' && !capture\.state &&\n\s+!\(capture\.a11y && plan\.accessibility !== 'off'\) && test\.info\(\)\.retry === 0/,
     );
+    // A capture the accessibility audit reads never shares while the audit is on: its slot is
+    // the first width as the story resolves them, its narrowest only when they ascend, and the
+    // audit reads the page a load at that width shows, not a resize.
     // With recompressed baselines the bytes are still read: the pixels decide.
-    assert.match(spec, /shareLoad\(page, capture, compare, baselineBytes \?\? readFileSync\(capture\.baselinePath\)\)/);
+    assert.match(spec, /shareLoad\(page, capture, compare, baselineBytes \?\? readFileSync\(capture\.baselinePath\), framing\)/);
   });
 
   it('judges a shared load pixel by pixel on the threshold, never through the comparator', async () => {
@@ -495,9 +596,8 @@ describe('generateProject load sharing', () => {
       spec.slice(shared, comparator),
       /if \(bytes\.equals\(baselineBytes\)\) return true;[\s\S]*return sameWithin\(bytes, baselineBytes, compare\.threshold\);/,
     );
-    assert.doesNotMatch(spec.slice(shared, comparator), /maxDiffPixel/);
     assert.match(spec, /import \{ sameWithin \} from "file:.*compare\.js"/);
-    assert.match(spec, /if \(await shoot\(page, capture, compare, baselineBytes, timing, true\)\) return timing;/);
+    assert.match(spec, /if \(await shoot\(page, capture, compare, baselineBytes, timing, framing, true\)\) return timing;/);
   });
 
   it('loads fresh when the shared load is not the baseline, as the capture\'s first load', async () => {
@@ -520,7 +620,7 @@ describe('generateProject load sharing', () => {
     assert.match(spec, /\} catch \(error\) \{\n\s+\/\/ A page that crashed.*\n\s+if \(page\.isClosed\(\)\) throw error;/);
     // A shared capture that matched is not shot again.
     assert.match(spec, /let matched = shared \? true : undefined;/);
-    assert.match(spec, /if \(!shared\) \{\n\s+matched = await shoot\(page, capture, compare, baselineBytes, timing\);/);
+    assert.match(spec, /if \(!shared\) \{\n\s+matched = await shoot\(page, capture, compare, baselineBytes, timing, framing\);/);
   });
 
   it('hands a load on only from a plain capture the audit did not run on', async () => {

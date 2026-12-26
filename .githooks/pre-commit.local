@@ -5,7 +5,10 @@
 # what a companion runs is private to the machine that wrote it.
 COMMON_DIR=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || COMMON_DIR=""
 # The companion path derivation, and the layouts it covers, are documented in commit-msg.local.
-COMPANION="${COMMON_DIR%/.git}/local/hooks/pre-commit"
+# An empty COMMON_DIR names no checkout, and none is looked for: derived from anyway, the path
+# would be /local/hooks/… — an absolute path at the filesystem root, outside every checkout.
+COMPANION=""
+[ -n "$COMMON_DIR" ] && COMPANION="${COMMON_DIR%/.git}/local/hooks/pre-commit"
 if [ -x "$COMPANION" ]; then
   "$COMPANION" "$@" || exit 1
 elif [ -e "$COMPANION" ]; then
@@ -30,6 +33,14 @@ fi
 if git diff --cached --name-only | grep -qE '^(src/runtime/|scripts/stabilize-check\.mjs)'; then
   echo "› capture runtime changed — checking its waits in a browser"
   npm run --silent check:stabilize || exit 1
+fi
+
+# And for the layout audit: whether the walk reports a real laid-out page as the boxes the
+# analysis judges is a browser fact too. The walk lives beside the waits in src/runtime/, so
+# a runtime change can break it while the waits stay green — both checks run there.
+if git diff --cached --name-only | grep -qE '^(src/layout\.ts|src/runtime/|scripts/layout-check\.mjs)'; then
+  echo "› layout audit changed — driving its walk in a browser"
+  npm run --silent check:layout || exit 1
 fi
 
 exit 0

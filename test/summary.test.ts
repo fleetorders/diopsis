@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 
+import { LAYOUT_PATH_SEGMENT } from '../src/matrix.ts';
 import { artifactsOf, stripAnsi } from '../src/reporter.ts';
 import {
   changedStoriesOf,
@@ -56,6 +57,32 @@ describe('classify in an update', () => {
     assert.equal(classify({ passed: true, errorText: '', written: 'changed' }).status, 'changed');
     assert.equal(classify({ passed: true, errorText: '', written: 'unchanged' }).status, 'unchanged');
     assert.equal(classify({ passed: true, errorText: '' }).status, 'unchanged');
+  });
+
+  it('calls a capture the update failed and did not write a failure, never new or changed', () => {
+    // No baseline existed and the story timed out: nothing was written, so there is no new
+    // picture to report, and a merged run has to fail the way the update itself did.
+    const failed = {
+      passed: false,
+      errorText: 'Timed out waiting for the story to render',
+      baseline: 'missing' as const,
+      update: true,
+    };
+    assert.equal(classify(failed).status, 'failed');
+    assert.equal(needsReview(classify(failed).status, 'update'), true);
+    assert.equal(classify({ ...failed, errorText: CHANGED }).status, 'failed');
+  });
+
+  it('still reports a capture an audit failed after the update wrote it', () => {
+    // The write happened before the audit ran, so its record is present and the finding is
+    // what the reviewer looks at.
+    const verdict = classify({
+      passed: false,
+      errorText: 'Error: New accessibility findings: 2 in card--default (image-alt, button-name)',
+      written: 'new',
+      update: true,
+    });
+    assert.equal(verdict.status, 'changed');
   });
 });
 
@@ -265,5 +292,54 @@ describe('accessibility findings in the summary', () => {
       ]),
       ['a--one'],
     );
+  });
+});
+
+describe('classify and the layout audit', () => {
+  it('calls a layout finding a change: the response is a look at the report, not a re-run', () => {
+    const verdict = classify({
+      passed: false,
+      errorText: 'Error: New layout findings: 3 in card--default @320 (overlap ×2, text-clip ×1)',
+    });
+    assert.equal(verdict.status, 'changed');
+  });
+});
+
+describe('totalsFor with the layout audit', () => {
+  it('counts findings across measured captures', () => {
+    const totals = totalsFor([
+      capture({ layout: { findings: [{ kind: 'text-clip', element: { selector: 'p.body', kind: 'text', box: { x: 0, y: 0, width: 100, height: 20 } }, axis: 'x', hidden: 30 }] } }),
+      capture({
+        storyId: 'a--one',
+        width: 1280,
+        layout: {
+          findings: [
+            { kind: 'overlap', covered: { selector: 'h1.t', kind: 'text', box: { x: 0, y: 0, width: 100, height: 20 } }, covering: { selector: 'img.i', kind: 'media', box: { x: 0, y: 0, width: 100, height: 40 } }, overlap: { width: 100, height: 20 } },
+            { kind: 'horizontal-overflow', element: { selector: 'div.w', kind: 'container', box: { x: 0, y: 0, width: 400, height: 20 } }, beyond: 80 },
+          ],
+        },
+      }),
+    ]);
+    assert.equal(totals.layoutFindings, 3);
+  });
+
+  it('records a measured-clean run as zero, an unmeasured one as absent', () => {
+    assert.equal(totalsFor([capture({ layout: { findings: [] } })]).layoutFindings, 0);
+    assert.equal('layoutFindings' in totalsFor([capture({})]), false);
+  });
+});
+
+describe('artifactsOf with the layout evidence shot', () => {
+  const outputDir = '/repo/.diopsis';
+  const at = (name: string): string =>
+    path.join(outputDir, 'test-results', 'diopsis-a--one-320-chromium', 'a--one', name);
+
+  it('files the layout shot under its own slot, never as the actual a baseline came from', () => {
+    const artifacts = artifactsOf(
+      [{ name: `${LAYOUT_PATH_SEGMENT}-shot`, path: at('attachments/layout-shot-0a1b2c.png'), contentType: 'image/png' }],
+      outputDir,
+    );
+    assert.match(artifacts.shot ?? '', /layout-shot-0a1b2c\.png$/);
+    assert.equal(artifacts.actual, undefined);
   });
 });
