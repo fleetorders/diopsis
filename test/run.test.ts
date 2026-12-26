@@ -51,6 +51,51 @@ describe('writeEmptyShard', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('keeps baselines configured inside the copies it clears, and says why', async () => {
+    // A run that captures something refuses the same overlap where the reporter starts. A
+    // shard that captures nothing never reaches the reporter, and cleared the directory
+    // anyway: with the baselines configured under it, that deleted them.
+    const root = await mkdtemp(path.join(tmpdir(), 'diopsis-empty-shard-'));
+    try {
+      const outputDir = path.join(root, '.diopsis', 'shard-1-of-2');
+      const snapshotDir = path.join(outputDir, 'baselines', 'kept');
+      const baseline = path.join(snapshotDir, 'a--one', '320w-linux-x64.png');
+      const staleShot = path.join(outputDir, 'test-results', 'a--one-320', 'layout-shot.png');
+      for (const file of [baseline, staleShot]) {
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, file === baseline ? 'the baseline' : 'previous run');
+      }
+      const write = process.stdout.write;
+      const writeErr = process.stderr.write;
+      let err = '';
+      process.stdout.write = (() => true) as typeof write;
+      process.stderr.write = ((chunk: unknown) => {
+        err += String(chunk);
+        return true;
+      }) as typeof writeErr;
+      try {
+        const exit = await writeEmptyShard({
+          root,
+          outputDir,
+          snapshotDir: path.relative(root, snapshotDir),
+          mode: 'run',
+          shard: { index: 1, total: 2 },
+          createdAt: '2026-01-01T00:00:00Z',
+        });
+        assert.equal(exit, 0);
+      } finally {
+        process.stdout.write = write;
+        process.stderr.write = writeErr;
+      }
+      assert.equal(await readFile(baseline, 'utf8'), 'the baseline');
+      // The evidence shots are the run's own, wherever the baselines live: they still go.
+      await assert.rejects(() => readFile(staleShot));
+      assert.match(err, /the snapshot directory overlaps the shard baseline copies/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('headerLine', () => {

@@ -394,6 +394,29 @@ function copyShardBaseline(
   }
 }
 
+/**
+ * Clear the baseline copies a shard keeps inside its output directory. They are rebuilt by
+ * the run that owns them: an earlier run of the same shard — one narrowed to fewer stories
+ * — would otherwise leave its copies behind, and uploading the shard would ship screenshots
+ * the run never took. The one thing this deletion must never take is the configured
+ * baselines themselves: a snapshot directory overlapping the copy directory — inside it, or
+ * around it — is sent apart with a warning rather than cleared. Every path that empties a
+ * shard goes through here, the two that never reach the reporter included.
+ */
+export function clearShardCopies(outputDir: string, snapshotDirAbs: string): void {
+  const copies = path.join(outputDir, 'baselines');
+  const resolvedCopies = realpathish(copies);
+  const resolvedSnapshots = realpathish(snapshotDirAbs);
+  if (inside(resolvedCopies, resolvedSnapshots) || inside(resolvedSnapshots, resolvedCopies)) {
+    process.stderr.write(
+      'warning: the snapshot directory overlaps the shard baseline copies — not clearing ' +
+        'them; configure snapshotDir and outputDir apart.\n',
+    );
+    return;
+  }
+  rmSync(copies, { recursive: true, force: true });
+}
+
 export default class DiopsisReporter implements Reporter {
   private readonly options: DiopsisReporterOptions;
   private readonly results = new Map<string, CaptureResult>();
@@ -467,25 +490,8 @@ export default class DiopsisReporter implements Reporter {
   }
 
   async onBegin(_config: FullConfig): Promise<void> {
-    // A shard's `baselines/` is rebuilt by the run that owns it: an earlier run of the same
-    // shard — one narrowed to fewer stories — would otherwise leave its copies behind, and
-    // uploading the shard would ship screenshots the run never took. The one thing this
-    // deletion must never take is the configured baselines themselves: a snapshot
-    // directory overlapping the copy directory — inside it, or around it — is sent apart
-    // with a warning rather than cleared.
-    if (this.options.shard) {
-      const copies = path.join(this.options.outputDir, 'baselines');
-      const resolvedCopies = realpathish(copies);
-      const resolvedSnapshots = realpathish(this.options.snapshotDirAbs);
-      if (inside(resolvedCopies, resolvedSnapshots) || inside(resolvedSnapshots, resolvedCopies)) {
-        process.stderr.write(
-          'warning: the snapshot directory overlaps the shard baseline copies — not clearing ' +
-            'them; configure snapshotDir and outputDir apart.\n',
-        );
-      } else {
-        rmSync(copies, { recursive: true, force: true });
-      }
-    }
+    // The baseline copies go first, through the door every shard clears them by.
+    if (this.options.shard) clearShardCopies(this.options.outputDir, this.options.snapshotDirAbs);
     this.plan = JSON.parse(await readFile(this.options.planPath, 'utf8')) as RunPlan;
     // Built once here: re-indexing per test was the reporter's own quadratic on large suites.
     this.planByTitle = indexPlanByTitle(this.plan.captures);

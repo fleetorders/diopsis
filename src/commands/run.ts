@@ -19,6 +19,7 @@ import {
 } from '../matrix.ts';
 import { renderReport } from '../report/html.ts';
 import { totalsFor, type CarriedCapture, type RunSummary } from '../report/summary.ts';
+import { clearShardCopies } from '../reporter.ts';
 import { distRoot, generateProject, projectDir } from '../runner/generate.ts';
 import { installedPlaywright, MIN_PLAYWRIGHT, olderThan, runPlaywright } from '../runner/execute.ts';
 import { serveStatic } from '../server.ts';
@@ -298,10 +299,10 @@ export function splitByAffected(
  * would ship with the uploaded shard as though this run produced them, and the merge would
  * embed before-images of stories the plan no longer holds. A run that starts Playwright
  * clears them in the reporter's `onBegin`; an empty run never reaches it, so the empty
- * paths clear them here.
+ * paths clear them here — through the same door, which keeps the configured baselines.
  */
-function clearShardArtifacts(outputDir: string): void {
-  rmSync(path.join(outputDir, 'baselines'), { recursive: true, force: true });
+function clearShardArtifacts(outputDir: string, snapshotDirAbs: string): void {
+  clearShardCopies(outputDir, snapshotDirAbs);
   rmSync(path.join(outputDir, 'test-results'), { recursive: true, force: true });
 }
 
@@ -321,7 +322,7 @@ export async function writeEmptyShard(input: {
   affected?: RunSummary['affected'];
   carried?: CarriedCapture[];
 }): Promise<number> {
-  clearShardArtifacts(input.outputDir);
+  clearShardArtifacts(input.outputDir, path.resolve(input.root, input.snapshotDir));
   const summary: RunSummary = {
     diopsis: 1,
     createdAt: input.createdAt,
@@ -534,7 +535,9 @@ export async function runCommand(options: RunOptions): Promise<number> {
       : path.resolve(options.root, config.outputDir);
     // The bypassed path is the other empty run that never reaches the reporter: a shard
     // summary that says nothing was shot must not carry a previous run's artifacts.
-    if (options.shard) clearShardArtifacts(outputDir);
+    if (options.shard) {
+      clearShardArtifacts(outputDir, path.resolve(options.root, config.snapshotDir));
+    }
     await mkdir(outputDir, { recursive: true });
     const summaryPath = path.join(outputDir, 'summary.json');
     const reportPath = path.join(outputDir, 'report.html');
